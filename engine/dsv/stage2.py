@@ -1,0 +1,393 @@
+"""Stage 2: pitch positions in metres, clean-up of who is who, speed/distance, possession, radar video.
+
+Runs after Stage 1 (it uses the Stage 1 checkpoint and its team / ball results).
+"""
+import bisect
+import csv
+import pickle
+from collections import defaultdict
+
+import cv2
+import numpy as np
+
+from . import pitch
+from .pitch_draw import radar, radar_base
+from .pitch_template import L, W, BOX_L
+
+MAX_SPEED = 10.0          # m/s (36 km/h); faster than any player = tracking noise
+POSS_DIST = 1.6           # m; ball this close to a player's feet = he can play it
+POSS_CONFIRM = 2          # analysed frames in a row before possession changes hands
+POSS_RELEASE_S = 1.0      # no one near the ball this long = ball loose / in flight
+
+
+def _boxes_lookup(S):
+    bx = defaultdict(list)
+    for r in S["rows"]:
+        bx[r[0]].append(r[4:8])
+    keys = sorted(bx)
+
+    def at(f):
+        i = bisect.bisect_right(keys, f) - 1
+        return bx[keys[i]] if i >= 0 else []
+    return at
+
+
+def homographies(video, S, out, cfg, log=print):
+    frames = [bf["f"] for bf in S["ballframes"]]
+    segs = {bf["f"]: bf["seg"] for bf in S["ballframes"]}
+    ck = out / "camera_h.pkl"
+    if ck.exists():
+        camH = pickle.loads(ck.read_bytes())
+    else:
+        camH = pitch.camera_homographies(video, frames, segs, _boxes_lookup(S), log=log)
+        ck.write_bytes(pickle.dumps(camH))
+    if cfg.extra.get("pitch_points"):
+        anchors = pitch.ManualPoints(cfg.extra["pitch_points"]).anchors(video, S["fps"])
+    elif cfg.extra.get("pitch_yolo"):
+        ak = out / "pitch_anchors.pkl"
+        if ak.exists():
+            anchors = pickle.loads(ak.read_bytes())
+        else:
+            src = pitch.YoloPitch(cfg.extra["pitch_yolo"], every_s=cfg.extra.get("pitch_every_s", 2.0))
+            anchors = src.anchors(video, S["fps"], frames, log=log)
+            ak.write_bytes(pickle.dumps(anchors))
+    elif cfg.extra.get("pitch_model"):
+        ak = out / "pitch_anchors.pkl"
+        if ak.exists():
+            anchors = pickle.loads(ak.read_bytes())
+        else:
+            src = pitch.RoboflowPitch(cfg.extra["pitch_model"], every_s=cfg.extra.get("pitch_every_s", 2.0), log=log)
+            anchors = src.anchors(video, S["fps"], frames, log=log)
+            ak.write_bytes(pickle.dumps(anchors))
+    else:
+        raise SystemExit("Stage 2 needs --pitch-yolo weights.pt, --pitch-model MODEL_ID or --pitch-points file.json")
+    return pitch.build(frames, segs, camH, anchors, log=log)
+
+
+def run(video, S, teams, colours, path, out, cfg, log=print):
+    fps = S["fps"]
+    Hs = homographies(video, S, out, cfg, log)
+
+    # ---- players in metres (feet = bottom centre of the box) ----
+    pos = defaultdict(list)  # tid -> [(frame, t, x, y)]
+    role = {}
+    for r in S["rows"]:
+        f, t, tid = r[0], r[1], r[3]
+        role.setdefault(tid, defaultdict(int))[r[9] if len(r) > 9 else "player"] += 1
+        h = Hs.get(f)
+        if h is None:
+            continue
+        x, y = pitch.to_pitch(h[0], [((r[4] + r[6]) / 2, r[7])])[0]
+        pos[tid].append((f, t, x, y))
+    role = {t: max(c.items(), key=lambda kv: kv[1])[0] for t, c in role.items()}
+    team = dict(teams)
+
+    # ---- people outside the lines (staff, subs, ball boys) ----
+    off = 0
+    for tid, p in pos.items():
+        a = np.array([(x, y) for _, _, x, y in p])
+        outside = (a[:, 0] < -1.5) | (a[:, 0] > L + 1.5) | (a[:, 1] < -1.5) | (a[:, 1] > W + 1.5)
+        if outside.mean() > 0.5:
+            team[tid], role[tid] = "other", "off_pitch"
+            off += 1
+
+    # team shirt colours (median of each team's outfield tracks)
+    feats = S.get("feats", {})
+    def team_colour(tm):
+        fs = [np.median(np.array(feats[t]), axis=0) for t in pos if team.get(t) == tm and feats.get(t)
+              and role.get(t) != "off_pitch"]
+        return np.median(np.array(fs), axis=0) if fs else None
+    ca, cb = team_colour("A"), team_colour("B")
+    gap = float(np.linalg.norm(ca - cb)) if ca is not None and cb is not None else None
+
+    # ---- goalkeepers: model says so, or anyone living deep in a penalty box (any kit colour) ----
+    cand = set()
+    for tid, p in pos.items():
+        if role.get(tid) in ("off_pitch", "referee") or len(p) < 5:
+            continue
+        a = np.array([(x, y) for _, _, x, y in p])
+        # living inside a penalty box (keepers step out to the penalty spot and beyond when their team attacks)
+        in_box = ((a[:, 0] < BOX_L) | (a[:, 0] > L - BOX_L)) & (a[:, 1] > 13.84) & (a[:, 1] < W - 13.84)
+        if role.get(tid) == "goalkeeper" or (len(p) >= 20 and in_box.mean() > 0.6):
+            cand.add(tid)
+    model_gk = {t for t in cand if role.get(t) == "goalkeeper"}
+    # which team defends the left goal? offside logic: near a goal, the deepest outfield player is
+    # almost always a defender. Vote over every frame.
+    by_frame = defaultdict(lambda: {"A": [], "B": []})
+    for tid, p in pos.items():
+        tm = team.get(tid)
+        if tm in ("A", "B") and tid not in cand and role.get(tid) != "off_pitch":
+            for f, _, x, y in p:
+                if -1 < y < W + 1:
+                    by_frame[f][tm].append(x)
+    vote = defaultdict(int)  # +1: A defends left, -1: B defends left
+    for f, d in by_frame.items():
+        la, lb = [x for x in d["A"] if x < L / 2], [x for x in d["B"] if x < L / 2]
+        if len(la) >= 2 and len(lb) >= 2:
+            vote["left"] += 1 if min(la) < min(lb) else -1
+        ra, rb = [x for x in d["A"] if x > L / 2], [x for x in d["B"] if x > L / 2]
+        if len(ra) >= 2 and len(rb) >= 2:
+            vote["left"] += -1 if max(ra) > max(rb) else 1
+    left_team = "A" if vote["left"] >= 0 else "B"
+    right_team = "B" if left_team == "A" else "A"
+    # who is nearest each goal line, frame by frame (any team, on the pitch)
+    everyone = defaultdict(list)  # frame -> [(tid, x)]
+    for tid, p in pos.items():
+        # team players and keeper candidates only: no referees / linesmen (they stand level with the last
+        # defender), no flickers or ball boys
+        if (team.get(tid) in ("A", "B") or tid in cand) and role.get(tid) not in ("off_pitch", "referee") and len(p) >= 10:
+            for f, _, x, y in p:
+                if -1 < x < L + 1 and -1 < y < W + 1:
+                    everyone[f].append((tid, x))
+
+    def deepest_share(tid, left):
+        n = k = 0
+        for f, _, x, _ in pos[tid]:
+            side = [(t, xx) for t, xx in everyone.get(f, []) if (xx < L / 2) == left]
+            if len(side) >= 2:
+                n += 1
+                k += min(side, key=lambda v: v[1] if left else -v[1])[0] == tid
+        return k / n if n else 1.0
+
+    gk = 0
+    for tid in cand:
+        xs = np.array([x for _, _, x, _ in pos[tid]])
+        mx = float(np.median(xs))
+        own = left_team if mx < L / 2 else right_team
+        ok = tid in model_gk
+        if not ok and gap and feats.get(tid):
+            c = np.median(np.array(feats[tid]), axis=0)
+            d = min(np.linalg.norm(c - ca), np.linalg.norm(c - cb)) / gap
+            odd_kit = d >= 0.3                      # kit unlike both teams
+            dur = pos[tid][-1][1] - pos[tid][0][1]
+            near_goal = min(mx, L - mx) < 12.0
+            wrong_colour_at_home = team.get(tid) in ("A", "B") and team.get(tid) != own and near_goal and dur >= 10
+            # and he must be the last man: nearest his goal line most of the time (attackers waiting in
+            # the box, or a referee, still have the keeper behind them)
+            ok = (odd_kit or wrong_colour_at_home) and deepest_share(tid, mx < L / 2) >= 0.5
+        if ok:
+            team[tid] = own
+            role[tid] = "goalkeeper"
+            gk += 1
+    log(f"stage 2: team {left_team} defends the left goal (vote {vote['left']:+d})")
+
+    # ---- 'other' tracks on the pitch whose shirt is close to a team colour: give them that team ----
+    fixed = 0
+    if ca is not None and cb is not None:
+        gap = np.linalg.norm(ca - cb)
+        for tid in pos:
+            if team.get(tid) != "other" or role.get(tid) in ("off_pitch", "referee", "goalkeeper") or not feats.get(tid):
+                continue
+            c = np.median(np.array(feats[tid]), axis=0)
+            da, db = np.linalg.norm(c - ca), np.linalg.norm(c - cb)
+            chroma = lambda v: float(np.hypot(v[1] - 128, v[2] - 128))  # how colourful (0 = white/grey/black)
+            near = ca if da < db else cb
+            # e.g. a red referee shirt vs a white or navy kit; skipped when a trained model already said "player"
+            if cfg.detector == "yolo" and abs(chroma(c) - chroma(near)) > 25:
+                continue
+            if min(da, db) < 0.45 * gap:
+                team[tid] = "A" if da < db else "B"
+                fixed += 1
+    log(f"stage 2: {off} people off the pitch removed, {gk} goalkeepers given a team, {fixed} 'other' players given a team")
+
+    # ---- smoothed positions, speed and distance ----
+    smooth = {}
+    dist = defaultdict(float)
+    for tid, p in pos.items():
+        if role.get(tid) == "off_pitch" or len(p) < 3:
+            continue
+        a = np.array([(t, x, y) for _, t, x, y in p])
+        k = 5 if len(a) >= 5 else 3
+        ker = np.ones(k) / k
+        xs = np.convolve(np.pad(a[:, 1], k // 2, mode="edge"), ker, "valid")
+        ys = np.convolve(np.pad(a[:, 2], k // 2, mode="edge"), ker, "valid")
+        dt = np.diff(a[:, 0])
+        step = np.hypot(np.diff(xs), np.diff(ys))
+        sp = np.where((dt > 0) & (dt < 1.0), step / np.maximum(dt, 1e-6), np.nan)
+        sp[sp > MAX_SPEED] = np.nan
+        dist[tid] = float(np.nansum(np.where(np.isfinite(sp), step, 0)))
+        speed = np.r_[sp[:1], sp] if len(sp) else np.array([np.nan])
+        smooth[tid] = [(f, t, x, y, s) for (f, t, _, _), x, y, s in zip(p, xs, ys, speed)]
+
+    # ---- per analysed frame: players (interpolated) and ball, in metres ----
+    frames = [bf["f"] for bf in S["ballframes"]]
+    at = defaultdict(list)  # frame -> [(tid, x, y, speed)]
+    inside = lambda x, y: -1.0 <= x <= L + 1.0 and -1.0 <= y <= W + 1.0
+    for tid, p in smooth.items():
+        if len(p) < 5:  # under ~1 s: flicker / false detection
+            continue
+        for (fa, _, xa, ya, sa), (fb, _, xb, yb, sb) in zip(p, p[1:]):
+            if fb - fa > fps * 1.0:
+                continue
+            for f in range(fa, fb, S["bstep"]):
+                u = (f - fa) / (fb - fa)
+                x, y = xa + u * (xb - xa), ya + u * (yb - ya)
+                if inside(x, y):
+                    at[f].append((tid, x, y, sa))
+        f, _, x, y, s = p[-1]
+        if inside(x, y):
+            at[f].append((tid, x, y, s))
+    # the same player detected twice: same team, under 0.8 m apart -> keep one
+    for f, lst in at.items():
+        keep = []
+        for it in sorted(lst, key=lambda v: -len(smooth[v[0]])):
+            if all(not (team.get(it[0]) == team.get(k[0]) and np.hypot(it[1] - k[1], it[2] - k[2]) < 0.8) for k in keep):
+                keep.append(it)
+        at[f] = keep
+    ballm = {}
+    for bf, b in zip(S["ballframes"], path):
+        h = Hs.get(bf["f"])
+        if b and h is not None:
+            ballm[bf["f"]] = tuple(pitch.to_pitch(h[0], [b[:2]])[0]) + (b[2],)
+
+    # ---- possession ----
+    poss = []
+    holder, cand, cand_n, last_near_t, team_poss = None, None, 0, -1e9, None
+    for bf in S["ballframes"]:
+        f, t = bf["f"], bf["t"]
+        b = ballm.get(f)
+        near, d_near = None, None
+        if b is not None:
+            best = None
+            for tid, x, y, _ in at.get(f, []):
+                if team.get(tid) not in ("A", "B"):
+                    continue
+                d = np.hypot(x - b[0], y - b[1])
+                if best is None or d < best[1]:
+                    best = (tid, d)
+            if best and best[1] <= POSS_DIST:
+                near, d_near = best
+        if near is not None:
+            last_near_t = t
+            if near == holder:
+                cand, cand_n = None, 0
+            elif near == cand:
+                cand_n += 1
+            else:
+                cand, cand_n = near, 1
+            if cand is not None and (holder is None or cand_n >= POSS_CONFIRM):
+                holder, cand, cand_n = cand, None, 0
+        elif t - last_near_t > POSS_RELEASE_S:
+            holder = None
+        if holder is not None:
+            team_poss = team.get(holder)
+        poss.append((f, round(t, 3), holder or "", team.get(holder, "") if holder else "", team_poss or "",
+                     "" if b is None else round(b[0], 2), "" if b is None else round(b[1], 2),
+                     "" if d_near is None else round(float(d_near), 2)))
+    cnt = defaultdict(int)
+    for row in poss:
+        if row[4]:
+            cnt[row[4]] += 1
+    tot = max(1, cnt["A"] + cnt["B"])
+    log(f"possession: A {100 * cnt['A'] / tot:.0f}%  B {100 * cnt['B'] / tot:.0f}%  "
+        f"(ball placed on the pitch in {len(ballm)} of {len(frames)} frames)")
+
+    # ---- files ----
+    with open(out / "positions.csv", "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["frame", "time_s", "track_id", "team", "role", "x_m", "y_m", "speed_mps"])
+        for tid, p in smooth.items():
+            for f, t, x, y, s in p:
+                w.writerow([f, round(t, 3), tid, team.get(tid, "other"), role.get(tid, "player"), round(x, 2), round(y, 2),
+                            "" if not np.isfinite(s) else round(float(s), 2)])
+    with open(out / "possession.csv", "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["frame", "time_s", "holder_track", "holder_team", "team_in_possession", "ball_x_m", "ball_y_m", "dist_m"])
+        w.writerows(poss)
+    with open(out / "pitch.csv", "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["frame", "source", "fit_error_m", *[f"h{i}" for i in range(9)]])
+        for f in frames:
+            if f in Hs:
+                H, srcn, err = Hs[f]
+                w.writerow([f, srcn, "" if err is None else round(err, 3), *[f"{v:.6g}" for v in H.ravel()]])
+    with open(out / "tracklets.csv", "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["track_id", "team", "role", "detections", "first_s", "last_s", "distance_m", "shirt_number", "player_name"])
+        for tid, p in sorted(pos.items()):
+            w.writerow([tid, team.get(tid, "other"), role.get(tid, "player"), len(p), p[0][1], p[-1][1],
+                        round(dist.get(tid, 0.0), 1), "", ""])
+    return dict(Hs=Hs, team=team, role=role, at=at, ballm=ballm, poss={r[0]: r for r in poss}, share=(cnt["A"], cnt["B"]))
+
+
+def render(video, S, R, colours, path, out, log=print, max_w=1280):
+    """Check video with radar mini-map, possession bar and speed labels."""
+    fps, bstep = S["fps"], S["bstep"]
+    by_tid = defaultdict(list)
+    for r in S["rows"]:
+        by_tid[r[3]].append((r[0], np.array(r[4:8])))
+    boxes = defaultdict(dict)
+    for tid, lst in by_tid.items():
+        for (fa, ba), (fb, bb) in zip(lst, lst[1:]):
+            for f in range(fa, fb, bstep):
+                boxes[f][tid] = ba + (f - fa) / (fb - fa) * (bb - ba)
+        boxes[lst[-1][0]][tid] = lst[-1][1]
+    speed_at = {f: {tid: s for tid, _, _, s in v} for f, v in R["at"].items()}
+    ballpx = {bf["f"]: b for bf, b in zip(S["ballframes"], path)}
+    base = radar_base()
+    team, role = R["team"], R["role"]
+    cap = cv2.VideoCapture(str(video))
+    f0, f1 = S["range"]
+    f0 -= f0 % bstep
+    cap.set(cv2.CAP_PROP_POS_FRAMES, f0)
+    Wd, Hd = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    sc = min(1.0, max_w / Wd)
+    vw = cv2.VideoWriter(str(out / "check_video.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), fps / bstep, (int(Wd * sc), int(Hd * sc)))
+    nA = nB = 0
+    fi = f0
+    while fi < f1:
+        if not cap.grab():
+            break
+        if fi % bstep:
+            fi += 1
+            continue
+        _, img = cap.retrieve()
+        pr = R["poss"].get(fi)
+        holder = pr[2] if pr else ""
+        if pr and pr[4]:
+            nA += pr[4] == "A"
+            nB += pr[4] == "B"
+        shown = {v[0] for v in R["at"].get(fi, [])}
+        for tid, box in boxes.get(fi, {}).items():
+            if role.get(tid) == "off_pitch" or (fi in R["Hs"] and tid not in shown):
+                continue
+            col = colours.get(team.get(tid, "other"), (170, 170, 170))
+            x1, y1, x2, y2 = box
+            cx, w = int((x1 + x2) / 2), max(6, int(x2 - x1))
+            cv2.ellipse(img, (cx, int(y2)), (w // 2 + 2, max(3, int(0.35 * w / 2) + 2)), 0, -45, 235, col, 2, cv2.LINE_AA)
+            if tid == holder and pr and pr[7] != "":
+                cv2.drawMarker(img, (cx, int(y1) - 10), (0, 0, 255), cv2.MARKER_TRIANGLE_DOWN, 16, 3, cv2.LINE_AA)
+            s = speed_at.get(fi, {}).get(tid)
+            lab = f"{tid}" + (f" {s * 3.6:.0f}km/h" if s is not None and np.isfinite(s) else "")
+            cv2.putText(img, lab, (cx - 14, int(y2) + 16), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 3, cv2.LINE_AA)
+            cv2.putText(img, lab, (cx - 14, int(y2) + 16), cv2.FONT_HERSHEY_SIMPLEX, 0.45, col, 1, cv2.LINE_AA)
+        b = ballpx.get(fi)
+        if b:
+            cv2.drawMarker(img, (int(b[0]), int(b[1]) - 12), (0, 255, 0), cv2.MARKER_TRIANGLE_DOWN, 12, 2, cv2.LINE_AA)
+        # radar
+        pl = [(x, y, team.get(tid, "other")) for tid, x, y, _ in R["at"].get(fi, []) if role.get(tid) != "off_pitch"]
+        bm = R["ballm"].get(fi)
+        rd = radar(base, pl, bm[:2] if bm else None, colours)
+        if fi not in R["Hs"]:
+            cv2.putText(rd, "no pitch view", (10, rd.shape[0] // 2), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1)
+        rs = min(1.0, (Wd * 0.26) / rd.shape[1])
+        rd = cv2.resize(rd, None, fx=rs, fy=rs, interpolation=cv2.INTER_AREA)
+        y0, x0 = 12, Wd - rd.shape[1] - 12
+        img[y0:y0 + rd.shape[0], x0:x0 + rd.shape[1]] = cv2.addWeighted(img[y0:y0 + rd.shape[0], x0:x0 + rd.shape[1]], 0.25, rd, 0.75, 0)
+        # possession bar
+        tot = max(1, nA + nB)
+        bw = int(Wd * 0.25)
+        bx, by = 20, 20
+        cv2.rectangle(img, (bx, by), (bx + bw, by + 22), colours.get("B", (255, 255, 255)), -1)
+        cv2.rectangle(img, (bx, by), (bx + int(bw * nA / tot), by + 22), colours.get("A", (0, 0, 0)), -1)
+        cv2.rectangle(img, (bx, by), (bx + bw, by + 22), (0, 0, 0), 1)
+        cv2.putText(img, f"possession A {100 * nA / tot:.0f}%  B {100 * nB / tot:.0f}%", (bx, by + 44),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 0), 4, cv2.LINE_AA)
+        cv2.putText(img, f"possession A {100 * nA / tot:.0f}%  B {100 * nB / tot:.0f}%", (bx, by + 44),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 1, cv2.LINE_AA)
+        if sc < 1:
+            img = cv2.resize(img, (int(Wd * sc), int(Hd * sc)), interpolation=cv2.INTER_AREA)
+        vw.write(img)
+        fi += 1
+    vw.release()
+    log("check video with radar written")
