@@ -123,20 +123,25 @@ def find_halves(pos, extras, log=print):
 
 def find_goals(ps, H, log=print):
     """Possible goals: a restart from the centre spot inside a half, with the ball close to a goal mouth
-    15-150 s before it. The scorer is the team attacking that goal. Confirm with the scoreboard."""
+    15-150 s before it. The team that kicks off conceded. Confirm with the scoreboard."""
     out = []
     for r in H.get("restarts", []):
-        w = ps[ps.time_s.between(r - 150, r - 15)].dropna(subset=["ball_x_m"])
-        near = w[((w.ball_x_m < 6) | (w.ball_x_m > L - 6)) & (w.ball_y_m - W / 2).abs().lt(12)]
-        if not len(near):
-            continue
-        g = near.iloc[-1]
-        right = g.ball_x_m > L / 2
         half = 1 if r < H["k2"] else 2
-        scorer = [t for t in ("A", "B") if _attack_right(np.array([t]), np.array([half]), H)[0] == right][0]
+        # the team that kicks off conceded: take who has the ball in the first seconds of the restart
+        ko = ps[ps.time_s.between(r - 1, r + 4)].team_in_possession.dropna()
+        if not len(ko):
+            continue
+        scorer = "B" if ko.iloc[0] == "A" else "A"
+        right = bool(_attack_right(np.array([scorer]), np.array([half]), H)[0])
+        gx = L if right else 0.0
+        w = ps[ps.time_s.between(r - 150, r - 15)].dropna(subset=["ball_x_m"])
+        near = w[((w.ball_x_m - gx).abs() < 8) & (w.ball_y_m - W / 2).abs().lt(14)]
+        g = near.iloc[-1] if len(near) else pd.Series(dict(time_s=r - 60, ball_x_m=gx, ball_y_m=W / 2))
         # where the move ended: the ball 1-2 s before it reached the goal mouth
         pre = w[w.time_s.between(g.time_s - 2, g.time_s - 0.8)]
         sx, sy = (pre.ball_x_m.iloc[0], pre.ball_y_m.iloc[0]) if len(pre) else (g.ball_x_m, g.ball_y_m)
+        if abs(sx - gx) > 35:  # the ball track jumped: keep the goal-mouth point
+            sx, sy = g.ball_x_m, g.ball_y_m
         mm = float(_match_min(np.array([g.time_s]), np.array([half]), H)[0])
         out.append(dict(minute=int(mm) + 1, team=scorer, video_s=round(float(g.time_s), 1), half=half,
                         shot_x=round(float(sx), 1), shot_y=round(float(sy), 1), goal_side="right" if right else "left",
