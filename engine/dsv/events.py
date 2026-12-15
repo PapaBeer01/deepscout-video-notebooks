@@ -148,7 +148,11 @@ def detect(res, log=print):
                 k = np.flatnonzero(near)[0]
                 d = np.hypot(sx[k] - a["x1"], sy[k] - a["y1"])
                 dt = max(st[k] - st[0], 1e-3)
-                if d > 6 and d / dt > 8 and _goal_dist(a["x1"], a["y1"], right) < 35:
+                xa_ = a["x1"] if right else L - a["x1"]  # distance along the pitch, attacking right
+                on_byline = xa_ > L - 3 and abs(a["y1"] - W / 2) > 9
+                outside = not (0 <= a["x1"] <= L and 0 <= a["y1"] <= W)
+                if (d > 6 and d / dt > 8 and _goal_dist(a["x1"], a["y1"], right) < 30
+                        and not on_byline and not outside):
                     shot = True
         if shot:
             goal = any(0 < r - a["t1"] < 150 for r in restarts) and not any(
@@ -177,7 +181,7 @@ def detect(res, log=print):
         if same and la and lb and abs(lb[0] - la[1]) < 1.5 and d < 8 and lb[0] >= la[1] - 0.5:
             continue  # the tracker lost the player and started a new track on him
         if not same and d < 3:
-            if b["t1"] - b["t0"] < DUEL_KEEP:
+            if b["t1"] - b["t0"] < DUEL_KEEP or a["t1"] - a["t0"] < 0.8 or gap > 0.6:
                 continue  # a 50-50 that nobody really won
             ev.append(dict(t=round(b["t0"], 2), half=half, type="tackle/duel won", team=b["team"], track=b["track"],
                            to_track=a["track"], x0=b["x0"], y0=b["y0"], x1=b["x0"], y1=b["y0"], outcome="won",
@@ -186,13 +190,19 @@ def detect(res, log=print):
         d0, d1 = _goal_dist(a["x1"], a["y1"], right), _goal_dist(b["x0"], b["y0"], right)
         own40 = (a["x1"] < 0.4 * L) if right else (a["x1"] > 0.6 * L)
         prog = same and not own40 and (d0 - d1 >= 10 or (_in_box(b["x0"], b["y0"], right) and not _in_box(a["x1"], a["y1"], right)))
-        throw = a["y1"] < 1.0 or a["y1"] > W - 1.0
-        ev.append(dict(t=round(a["t1"], 2), half=half, type="throw-in" if throw else "pass", team=a["team"], track=a["track"], to_track=b["track"],
+        on_line = min(abs(a["y0"]), abs(a["y0"] - W)) <= 1.5 and min(abs(a["y1"]), abs(a["y1"] - W)) <= 1.5
+        throw = on_line and a["t1"] - a["t0"] >= 0.8 and 2 < a["x0"] < L - 2
+        corner = (a["x0"] < 2 or a["x0"] > L - 2) and (a["y0"] < 2 or a["y0"] > W - 2)
+        if (min(abs(a["y1"]), abs(a["y1"] - W)) <= 1.5 or a["y1"] < 0 or a["y1"] > W) and not throw:
+            # a ball parked outside the touchline (spare ball, ball boy) is not a pass
+            if a["y0"] < -1.5 or a["y0"] > W + 1.5:
+                continue
+        ev.append(dict(t=round(a["t1"], 2), half=half, type="throw-in" if throw else ("corner" if corner else "pass"), team=a["team"], track=a["track"], to_track=b["track"],
                        x0=a["x1"], y0=a["y1"], x1=b["x0"], y1=b["y0"], outcome="complete" if same else "intercepted",
                        progressive=bool(prog), into_box=bool(same and _in_box(b["x0"], b["y0"], right)),
                        dist_to_goal=round(d0, 1), conf=conf))
         if not same:
-            ev.append(dict(t=round(b["t0"], 2), half=half, type="interception", team=b["team"], track=b["track"],
+            ev.append(dict(t=round(b["t0"], 2), half=half, type="interception" if gap < 1.2 else "recovery", team=b["team"], track=b["track"],
                            to_track=a["track"], x0=b["x0"], y0=b["y0"], x1=b["x0"], y1=b["y0"], outcome="",
                            progressive=False, into_box=False, dist_to_goal=None, conf=conf))
     # carries: a spell in which the holder moves the ball 10 m+ towards goal (progressive carry)

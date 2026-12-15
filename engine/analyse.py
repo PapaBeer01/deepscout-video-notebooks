@@ -90,6 +90,18 @@ def main():
                 stage3.run(out)
             except Exception as e:  # never lose a long run over the report
                 print(f"stage 3 skipped: {e}")
+        if (out / "halves.json").exists():  # events, xG/xT/creative stats, review pack for the tagger
+            try:
+                from dsv import events, creative
+                events.detect(out)
+                creative.run(out)
+            except Exception as e:
+                print(f"events skipped: {e}")
+            try:
+                from dsv import review_pack
+                review_pack.build(out, video)
+            except Exception as e:
+                print(f"review pack skipped: {e}")
         if not a.no_video:
             stage2.render(video, S, R, colours, path, out)
     elif not a.no_video:
