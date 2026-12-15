@@ -13,6 +13,8 @@ import numpy as np
 import pandas as pd
 
 L, W = 105.0, 68.0
+NAME = {"A": "Team A", "B": "Team B"}
+COL = {"A": "#2f6fdf", "B": "#e0602f"}
 
 
 def view_ok(H, w=1280, h=720):
@@ -53,7 +55,7 @@ def _kickoffs(o):
     out = []
     for fr, g in o.groupby("frame", sort=True):
         a, b = g.x_m[g.team == "A"], g.x_m[g.team == "B"]
-        if len(a) < 4 or len(b) < 4 or len(a) + len(b) < 12:
+        if len(a) < 4 or len(b) < 4 or len(a) + len(b) < 12 or g.x_m.max() - g.x_m.min() < 20:
             continue
         l = ((a < 53.5).mean() + (b > 51.5).mean()) / 2
         r = ((a > 51.5).mean() + (b < 53.5).mean()) / 2
@@ -119,6 +121,30 @@ def find_halves(pos, extras, log=print):
     return dict(k1=k1, k2=k2, end=end, h1_left=h1_left, restarts=restarts)
 
 
+def find_goals(ps, H, log=print):
+    """Possible goals: a restart from the centre spot inside a half, with the ball close to a goal mouth
+    15-150 s before it. The scorer is the team attacking that goal. Confirm with the scoreboard."""
+    out = []
+    for r in H.get("restarts", []):
+        w = ps[ps.time_s.between(r - 150, r - 15)].dropna(subset=["ball_x_m"])
+        near = w[((w.ball_x_m < 6) | (w.ball_x_m > L - 6)) & (w.ball_y_m - W / 2).abs().lt(12)]
+        if not len(near):
+            continue
+        g = near.iloc[-1]
+        right = g.ball_x_m > L / 2
+        half = 1 if r < H["k2"] else 2
+        scorer = [t for t in ("A", "B") if _attack_right(np.array([t]), np.array([half]), H)[0] == right][0]
+        # where the move ended: the ball 1-2 s before it reached the goal mouth
+        pre = w[w.time_s.between(g.time_s - 2, g.time_s - 0.8)]
+        sx, sy = (pre.ball_x_m.iloc[0], pre.ball_y_m.iloc[0]) if len(pre) else (g.ball_x_m, g.ball_y_m)
+        mm = float(_match_min(np.array([g.time_s]), np.array([half]), H)[0])
+        out.append(dict(minute=int(mm) + 1, team=scorer, video_s=round(float(g.time_s), 1), half=half,
+                        shot_x=round(float(sx), 1), shot_y=round(float(sy), 1), goal_side="right" if right else "left",
+                        confirmed=False))
+        log(f"possible goal: {NAME[scorer]} {int(mm) + 1}' (video {g.time_s / 60:.1f} min)")
+    return out
+
+
 def _half(t, H):
     return np.where(t < H["k1"], 0, np.where(t < H["k2"], 1, np.where(t <= H["end"], 2, 0)))
 
@@ -134,8 +160,17 @@ def _match_min(t, half, H):
     return np.where(half == 1, (t - H["k1"]) / 60, np.where(half == 2, 45 + (t - H["k2"]) / 60, np.nan))
 
 
-def run(res, H=None, log=print):
+def run(res, H=None, log=print, names=None, colours=None):
+    """names/colours: {'A': 'Inter Lagos', 'B': ...} and {'A': '#1d2b53', ...}; saved to teams.json for re-runs."""
     res = Path(res)
+    tj = res / "teams.json"
+    if names or colours:
+        old = json.loads(tj.read_text()) if tj.exists() else {}
+        tj.write_text(json.dumps(dict(names=names or old.get("names"), colours=colours or old.get("colours")), indent=1))
+    T = json.loads(tj.read_text()) if tj.exists() else {}
+    global NAME, COL
+    NAME = T.get("names") or {"A": "Team A", "B": "Team B"}
+    COL = T.get("colours") or {"A": "#2f6fdf", "B": "#e0602f"}
     pos = pd.read_csv(res / "positions.csv")
     ps = pd.read_csv(res / "possession.csv")
     ex = pd.read_csv(res / "extras.csv") if (res / "extras.csv").exists() else pd.DataFrame(columns=["t", "cls"])
@@ -148,6 +183,9 @@ def run(res, H=None, log=print):
             w, h = (1920, 1080) if tk.x2.max() > 1300 else (1280, 720)
         hm = pt[[f"h{i}" for i in range(9)]].values.reshape(-1, 3, 3)
         bad = set(pt.frame[[not view_ok(m, w, h) for m in hm]])
+        # also frames where everyone lands on one line although the camera shows several players
+        spread = pos.groupby("frame").agg(n=("x_m", "size"), sx=("x_m", "std"), sy=("y_m", "std"))
+        bad |= set(spread.index[(spread.n >= 6) & ((spread.sx < 1.5) | (spread.sy < 1.0))])
         pos = pos[~pos.frame.isin(bad)]
         ps.loc[ps.frame.isin(bad), ["ball_x_m", "ball_y_m"]] = np.nan
         log(f"pitch: {len(bad)} frames with a squashed view dropped ({len(bad) / max(1, len(pt)) * 100:.0f}%)")
@@ -219,14 +257,22 @@ def run(res, H=None, log=print):
     tl = pd.DataFrame(tl)
     tl.to_csv(res / "timeline.csv", index=False)
 
-    _report(res, pos, ps, st, tl, H)
-    lines = [f"halves (video min): KO {H['k1'] / 60:.1f}, 2H {H['k2'] / 60:.1f}, end {H['end'] / 60:.1f}; "
+    goals = find_goals(ps, H, log)
+    pd.DataFrame(goals).to_csv(res / "goals.csv", index=False)
+    _report(res, pos, ps, st, tl, H, goals)
+    lines = ["possible goals: " + (", ".join(f"{NAME[g['team']]} {g['minute']}'" for g in goals) or "none found"),
+             f"halves (video min): KO {H['k1'] / 60:.1f}, 2H {H['k2'] / 60:.1f}, end {H['end'] / 60:.1f}; "
              f"{H['h1_left']} defends left in 1H",
              st.to_string(index=False), "timeline (A possession %, A field tilt %):",
              " ".join(f"{int(r.from_min)}{'+' if r.half == 1 and r.from_min == 45 else ''}'{r.possession_A:.0f}/{r.tilt_A if r.tilt_A is not None else '-'}" for r in tl.itertuples())]
     (res / "summary.txt").write_text("\n".join(lines) + "\n")
     log("\n".join(lines))
     return st
+
+
+def _cmap(hexcol):
+    from matplotlib.colors import LinearSegmentedColormap
+    return LinearSegmentedColormap.from_list("t", ["#ffffff", hexcol])
 
 
 def _pitch(ax):
@@ -241,16 +287,21 @@ def _pitch(ax):
     ax.set_xlim(-2, L + 2); ax.set_ylim(W + 2, -2); ax.set_aspect("equal"); ax.axis("off")
 
 
-def _report(res, pos, ps, st, tl, H):
+def _report(res, pos, ps, st, tl, H, goals=()):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    CA, CB = "#2f6fdf", "#e0602f"
+    CA, CB = COL["A"], COL["B"]
+    NA, NB = NAME["A"], NAME["B"]
     fig = plt.figure(figsize=(12, 13), facecolor="white")
     gs = fig.add_gridspec(4, 2, height_ratios=[0.5, 1, 1, 1.1], hspace=0.35, wspace=0.08)
     m = st[st.period == "match"].set_index("team")
     ax = fig.add_subplot(gs[0, :]); ax.axis("off")
-    ax.text(0, 0.85, "Deep Scout: match report (stage 3, part 1)", fontsize=17, weight="bold")
+    t1 = ax.text(0, 0.85, NA, fontsize=17, weight="bold", color=CA)
+    fig.canvas.draw()
+    t2 = ax.annotate("  v  ", xycoords=t1, xy=(1, 0), va="bottom", fontsize=17, weight="bold", color="#333")
+    t3 = ax.annotate(NB, xycoords=t2, xy=(1, 0), va="bottom", fontsize=17, weight="bold", color=CB)
+    ax.annotate("   Deep Scout match report", xycoords=t3, xy=(1, 0), va="bottom", fontsize=13, color="#555")
     row = [("Possession", "possession_pct", "%"), ("Field tilt", "field_tilt_pct", "%"),
            ("Final-third possession", "final_third_possession_s", " s"), ("Distance seen", "distance_seen_km", " km")]
     for i, (lab, col, u) in enumerate(row):
@@ -266,8 +317,12 @@ def _report(res, pos, ps, st, tl, H):
     ax.axhline(0, color="#999", lw=0.8); ax.axvline(50, color="#bbb", ls="--", lw=0.8)
     ticks = [0, 15, 30, 45, 50, 65, 80, 95]
     ax.set_xticks(ticks); ax.set_xticklabels(["0", "15", "30", "45+", "HT 45", "60", "75", "90"])
-    ax.set_ylim(-50, 50); ax.set_yticks([-50, -25, 0, 25, 50]); ax.set_yticklabels(["B 100", "B 75", "50", "A 75", "A 100"])
+    ax.set_ylim(-50, 50); ax.set_yticks([-50, -25, 0, 25, 50]); ax.set_yticklabels([f"{NB} 100", "75", "50", "75", f"{NA} 100"])
     ax.set_xlabel("match minute"); ax.set_title("Who was on top: possession (bars) and field tilt (line), 5-minute blocks", fontsize=11, loc="left")
+    for g in goals:
+        gx = g["minute"] + (5 if g["half"] == 2 else 0)
+        ax.axvline(gx, color=COL[g["team"]], lw=2, alpha=0.7)
+        ax.text(gx + 0.5, 44 if g["team"] == "A" else -46, f"goal? {g['minute']}'", color=COL[g["team"]], fontsize=9, weight="bold")
     ax.legend(frameon=False, fontsize=9, loc="upper right")
     # heat maps, both teams attacking left -> right
     for j, t in enumerate(("A", "B")):
@@ -276,8 +331,8 @@ def _report(res, pos, ps, st, tl, H):
         ar = _attack_right(np.full(len(d), t), d.half.values, H)
         xs = np.where(ar, d.x_m, L - d.x_m); ys = np.where(ar, d.y_m, W - d.y_m)
         h, _, _ = np.histogram2d(xs, ys, bins=[42, 27], range=[[0, L], [0, W]])
-        ax.imshow(h.T, extent=[0, L, W, 0], cmap="Blues" if t == "A" else "Oranges", interpolation="gaussian", aspect="equal")
-        _pitch(ax); ax.set_title(f"Team {t} outfield positions (attacking →)", fontsize=11, loc="left")
+        ax.imshow(h.T, extent=[0, L, W, 0], cmap=_cmap(COL[t]), interpolation="gaussian", aspect="equal")
+        _pitch(ax); ax.set_title(f"{NAME[t]} outfield positions (attacking →)", fontsize=11, loc="left")
     # ball heat map in A's attacking direction
     ax = fig.add_subplot(gs[3, 0])
     ar = _attack_right(np.full(len(ps), "A"), ps.half.values, H)
@@ -285,18 +340,24 @@ def _report(res, pos, ps, st, tl, H):
     ok = ~np.isnan(bx)
     h, _, _ = np.histogram2d(bx[ok], by[ok], bins=[42, 27], range=[[0, L], [0, W]])
     ax.imshow(h.T, extent=[0, L, W, 0], cmap="Greens", interpolation="gaussian", aspect="equal")
-    _pitch(ax); ax.set_title("Ball location (A attacking →)", fontsize=11, loc="left")
+    for g in goals:  # shown in A's attacking direction like the map
+        ar1 = _attack_right(np.array(["A"]), np.array([g["half"]]), H)[0]
+        gx, gy = (g["shot_x"], g["shot_y"]) if ar1 else (L - g["shot_x"], W - g["shot_y"])
+        gx, gy = min(max(gx, 1.5), L - 1.5), min(max(gy, 1.5), W - 1.5)
+        ax.plot(gx, gy, "*", ms=16, color=COL[g["team"]], mec="white", mew=1.2)
+        ax.text(gx, gy - 3, f"{g['minute']}'", ha="center", fontsize=9, weight="bold", color=COL[g["team"]])
+    _pitch(ax); ax.set_title(f"Ball location ({NA} →), ★ possible goal", fontsize=11, loc="left")
     # territory bars
     ax = fig.add_subplot(gs[3, 1])
     thirds = np.digitize(bx[ok], [L / 3, 2 * L / 3])
     sh = np.bincount(thirds, minlength=3) / ok.sum() * 100
-    ax.barh(["A's defensive third", "Middle third", "A's attacking third"], sh, color=[CB, "#999", CA])
+    ax.barh([f"{NA} defensive third", "Middle third", f"{NA} attacking third"], sh, color=[CB, "#999", CA])
     for i, v in enumerate(sh):
         ax.text(v + 1, i, f"{v:.0f}%", va="center")
     ax.set_xlim(0, 100); ax.set_title("Where the ball was", fontsize=11, loc="left")
     for s in ("top", "right"):
         ax.spines[s].set_visible(False)
-    fig.text(0.01, 0.005, "Distance counts only what the broadcast camera showed. Team A = blue, B = orange.",
+    fig.text(0.01, 0.005, f"Distance counts only what the camera showed. {NA} = A, {NB} = B.",
              fontsize=8, color="#777")
     fig.savefig(res / "report.png", dpi=110, bbox_inches="tight")
     plt.close(fig)
@@ -307,8 +368,12 @@ if __name__ == "__main__":
     ap.add_argument("results")
     ap.add_argument("--k1", type=float); ap.add_argument("--k2", type=float); ap.add_argument("--end", type=float)
     ap.add_argument("--h1-left", choices=["A", "B"])
+    ap.add_argument("--names", help='e.g. "Inter Lagos,Sporting Lagos" (A first)')
+    ap.add_argument("--colours", help='e.g. "#1d2b53,#e8b500" (A first)')
     a = ap.parse_args()
+    nm = dict(zip("AB", a.names.split(","))) if a.names else None
+    cl = dict(zip("AB", a.colours.split(","))) if a.colours else None
     H = None
     if a.k1 and a.k2 and a.end and a.h1_left:
         H = dict(k1=a.k1 * 60, k2=a.k2 * 60, end=a.end * 60, h1_left=a.h1_left)
-    run(a.results, H)
+    run(a.results, H, names=nm, colours=cl)

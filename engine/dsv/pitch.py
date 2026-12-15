@@ -36,6 +36,21 @@ def fit(points):
     return H, err, int(m.sum())
 
 
+def view_ok(H, w=1280, h=720):
+    """The lower part of the picture must map to a real patch of pitch: not flipped, not squashed to a line."""
+    q = np.array([[[0.1 * w, 0.5 * h], [0.9 * w, 0.5 * h], [0.9 * w, 0.95 * h], [0.1 * w, 0.95 * h]]], np.float64)
+    try:
+        m = cv2.perspectiveTransform(q, np.asarray(H, np.float64))[0]
+    except cv2.error:
+        return False
+    if not np.all(np.isfinite(m)):
+        return False
+    x, y = m[:, 0], m[:, 1]
+    area = 0.5 * (np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1)))
+    sides = np.linalg.norm(m - np.roll(m, -1, axis=0), axis=1)
+    return bool(30 < abs(area) < 1.5 * L * W and sides.min() > 3 and sides.max() < 2.5 * L)
+
+
 def sane(H, w=1920, h=1080):
     """Reject homographies that flip or blow up the view."""
     c = cv2.perspectiveTransform(np.array([[[w / 2, h / 2]]], np.float64), H)[0, 0]
@@ -178,36 +193,59 @@ def build(ball_frames, segments, camera, anchors, log=print):
     for f, r in fits.items():
         j = int(np.argmin(np.abs(arr - f)))
         snapped[frames[j]] = r
+    bad = [f for f, r in snapped.items() if not view_ok(r[0])]
+    for f in bad:  # a squashed or flipped fit would drag the frames around it with it
+        del snapped[f]
+    out = carry(frames, segments, camera, snapped)
+    log(f"pitch: {len(snapped)} anchors ({len(bad)} rejected), {len(out)} of {len(frames)} frames mapped")
+    return out
+
+
+_GRID = np.array([[[x, y] for x in np.linspace(0, 1280, 5) for y in np.linspace(250, 720, 4)]], np.float64)
+
+
+def carry(frames, segments, camera, snapped):
+    """snapped: {frame: (H, err, ...)} anchors. Returns {frame: (H, source, err)}."""
+    out = {}
+    # carry each anchor forwards and backwards through the camera motion, then blend the two carries by
+    # distance to each anchor: no jump when the next anchor arrives (the radar no longer wobbles)
+    fwd, bwd = {}, {}
     H, seg_prev, age = None, None, 0
-    for f in frames:  # forward pass
+    for f in frames:
         seg = segments.get(f)
         if seg != seg_prev:
             H, age = None, 0
         if f in snapped:
-            H, err, _ = snapped[f]
-            out[f] = (H, "anchor", err)
-            age = 0
+            H, age = snapped[f][0], 0
         elif H is not None:
-            M = camera.get(f, np.eye(3))
-            H = H @ np.linalg.inv(M)
+            H = H @ np.linalg.inv(camera.get(f, np.eye(3)))
             age += 1
-            out[f] = (H, "carried", None)
+            fwd[f] = (H, age)
         seg_prev = seg
-    # backward pass: frames of a segment before its first anchor
-    H, seg_prev = None, None
+    H, seg_prev, age = None, None, 0
     for i in range(len(frames) - 1, -1, -1):
         f = frames[i]
         seg = segments.get(f)
         if seg != seg_prev:
-            H = None
+            H, age = None, 0
         if f in snapped:
-            H = snapped[f][0]
-        elif f not in out and H is not None and i + 1 < len(frames):
-            M = camera.get(frames[i + 1], np.eye(3))  # this frame -> next frame
-            H = H @ M
-            out[f] = (H, "carried", None)
+            H, age = snapped[f][0], 0
+        elif H is not None and i + 1 < len(frames):
+            H = H @ camera.get(frames[i + 1], np.eye(3))  # this frame -> next frame
+            age += 1
+            bwd[f] = (H, age)
         seg_prev = seg
-    log(f"pitch: {len(snapped)} anchors, {len(out)} of {len(frames)} frames mapped")
+    for f in frames:
+        if f in snapped:
+            out[f] = (snapped[f][0], "anchor", snapped[f][1])
+        elif f in fwd and f in bwd:
+            (Hf, af), (Hb, ab) = fwd[f], bwd[f]
+            w = af / (af + ab)
+            pf, pb = cv2.perspectiveTransform(_GRID, Hf), cv2.perspectiveTransform(_GRID, Hb)
+            Hm, _ = cv2.findHomography(_GRID, (1 - w) * pf + w * pb)  # blend where things land, not the matrices
+            out[f] = (Hm if Hm is not None else (Hf if w < 0.5 else Hb), "blended", None)
+        elif f in fwd or f in bwd:
+            out[f] = ((fwd.get(f) or bwd.get(f))[0], "carried", None)
     return out
 
 
