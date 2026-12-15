@@ -135,14 +135,21 @@ def find_goals(ps, H, log=print):
     out = []
     for r in H.get("restarts", []):
         half = 1 if r < H["k2"] else 2
-        # the team that kicks off conceded: take who has the ball in the first seconds of the restart
-        ko = ps[ps.time_s.between(r - 1, r + 4)].team_in_possession.dropna()
-        if not len(ko):
-            continue
-        scorer = "B" if ko.iloc[0] == "A" else "A"
+        w = ps[ps.time_s.between(r - 150, r - 15)].dropna(subset=["ball_x_m"])
+        # the team that kicks off conceded: the team on the ball for most of the first seconds of the restart
+        # (not the very first frame, which is often the opponent standing nearest the spot)
+        ko = ps[ps.time_s.between(r - 1, r + 6)].team_in_possession.dropna()
+        if len(ko):
+            scorer = "B" if ko.mode()[0] == "A" else "A"
+        else:  # no possession data: the team attacking the goal mouth the ball was by just before
+            mouth = lambda gx: int((((w.ball_x_m - gx).abs() < 8) & (w.ball_y_m - W / 2).abs().lt(14)).sum())
+            nl, nr = mouth(0.0), mouth(L)
+            if max(nl, nr) < 10:
+                continue
+            a_right = bool(_attack_right(np.array(["A"]), np.array([half]), H)[0])
+            scorer = "A" if (nr > nl) == a_right else "B"
         right = bool(_attack_right(np.array([scorer]), np.array([half]), H)[0])
         gx = L if right else 0.0
-        w = ps[ps.time_s.between(r - 150, r - 15)].dropna(subset=["ball_x_m"])
         near = w[((w.ball_x_m - gx).abs() < 8) & (w.ball_y_m - W / 2).abs().lt(14)]
         g = near.iloc[-1] if len(near) else pd.Series(dict(time_s=r - 60, ball_x_m=gx, ball_y_m=W / 2))
         # where the move ended: the ball 1-2 s before it reached the goal mouth
