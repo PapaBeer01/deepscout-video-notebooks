@@ -86,7 +86,7 @@ def run(res, log=print):
         x0, y0 = _to_att(r.x0, r.y0, right)
         x1, y1 = _to_att(r.x1, r.y1, right)
         ok = np.isfinite([x0, y0, x1, y1]).all()
-        is_pass = r.type in ("pass", "throw-in")
+        is_pass = r.type in ("pass", "throw-in", "corner")
         done = is_pass and r.outcome == "complete"
         # xG
         if r.type == "shot" and np.isfinite(x0):
@@ -185,7 +185,7 @@ def run(res, log=print):
     def cnt(mask):
         return e[mask].groupby("track").size()
 
-    P = e.type.isin(["pass", "throw-in"])
+    P = e.type.isin(["pass", "throw-in", "corner"])
     C = P & (e.outcome == "complete")
     S = e.type == "shot"
     st = pd.DataFrame(dict(
@@ -203,6 +203,7 @@ def run(res, log=print):
         carries_box=cnt((e.type == "progressive carry") & e.box_entry),
         shots=cnt(S), goals=cnt(S & (e.outcome == "goal")),
         tackles_won=cnt(e.type == "tackle/duel won"), interceptions=cnt(e.type == "interception"),
+        recoveries=cnt(e.type == "recovery"), throw_ins=cnt(e.type == "throw-in"), corners=cnt(e.type == "corner"),
         saves_blocks=cnt(e.type == "save/block"),
         pressures=pr.groupby("track").size(), pressures_won=pr[pr.won_ball_5s].groupby("track").size(),
     )).fillna(0).astype(int)
@@ -215,6 +216,9 @@ def run(res, log=print):
     st.index.name = "track_id"
     st.to_csv(res / "player_stats_tracks.csv")
     tm = st.groupby("team").sum(numeric_only=True)
+    # possession the way Opta / Sofascore count it: each team's share of the passes
+    tot = tm.passes.sum()
+    tm["possession_pass_share_pct"] = (tm.passes / tot * 100).round(1) if tot else 0
     tm.T.to_csv(res / "team_events.csv")
     log(tm.T.to_string())
     return e, st
