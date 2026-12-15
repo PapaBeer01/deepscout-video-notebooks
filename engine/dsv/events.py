@@ -1,0 +1,248 @@
+"""Stage 3 (part 2): on-ball events from the possession file.
+
+Who holds the ball, frame by frame (possession.csv), is cut into "spells": one player on the ball.
+What happens between two spells is the event:
+    same team, ball travelled      -> pass (completed)
+    other team, ball travelled     -> pass (failed); the receiver gets an interception
+    other team, ball barely moved  -> tackle / duel won by the new holder
+    ball heads fast into the goal mouth -> shot (goal if a centre restart follows)
+Each event carries a confidence (how much of the ball path was really seen) so the review tool
+can show only the doubtful ones.
+
+    python -m dsv.events RESULTS_FOLDER
+Writes events.csv and player_events.csv (counts per track).
+"""
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+L, W = 105.0, 68.0
+GOAL_Y = (W / 2 - 3.66, W / 2 + 3.66)
+MIN_SPELL = 0.5     # s on the ball to count as holding it
+DUEL_KEEP = 1.0     # s the winner must keep the ball for a tackle / duel won
+BOX_X, BOX_Y = 16.5, (W / 2 - 20.16, W / 2 + 20.16)
+
+
+def _spells(ps):
+    """Runs of the same holder. Short gaps (ball out of reach for < 0.7 s) inside one player's run are joined."""
+    h = ps.holder_track.fillna(-1).astype(int).values
+    t = ps.time_s.values
+    bx, by = ps.ball_x_m.values, ps.ball_y_m.values
+    team = ps.holder_team.fillna("").values
+    rows = []
+    i, n = 0, len(h)
+    while i < n:
+        if h[i] < 0:
+            i += 1
+            continue
+        j = i
+        while j + 1 < n and h[j + 1] == h[i]:
+            j += 1
+        rows.append(dict(track=int(h[i]), team=team[i], t0=t[i], t1=t[j], i0=i, i1=j))
+        i = j + 1
+    sp = pd.DataFrame(rows)
+    if not len(sp):
+        return sp
+    out = [sp.iloc[0].to_dict()]
+    for r in sp.iloc[1:].to_dict("records"):
+        p = out[-1]
+        if r["track"] == p["track"] and r["t0"] - p["t1"] < 0.7:
+            p["t1"], p["i1"] = r["t1"], r["i1"]
+        else:
+            out.append(r)
+    sp = pd.DataFrame(out)
+    # very short spells are mostly a loose ball rolling past a player, not possession
+    sp = sp[(sp.t1 - sp.t0) >= MIN_SPELL].reset_index(drop=True)
+
+    def pos(i0, i1, last):
+        rng = range(i1, i0 - 1, -1) if last else range(i0, i1 + 1)
+        for k in rng:
+            if np.isfinite(bx[k]):
+                return bx[k], by[k]
+        return np.nan, np.nan
+
+    sp[["x0", "y0"]] = [pos(a, b, False) for a, b in zip(sp.i0, sp.i1)]
+    sp[["x1", "y1"]] = [pos(a, b, True) for a, b in zip(sp.i0, sp.i1)]
+    return sp
+
+
+def _attack_right(team, half, H):
+    left1 = H["h1_left"]
+    return (team == left1) if half == 1 else (team != left1)
+
+
+def _goal_dist(x, y, right):
+    gx = L if right else 0.0
+    return float(np.hypot(gx - x, W / 2 - y))
+
+
+def _in_box(x, y, right):
+    return (x > L - BOX_X if right else x < BOX_X) and BOX_Y[0] < y < BOX_Y[1]
+
+
+def _seen_frac(ps_seen, i0, i1):
+    s = ps_seen[i0:i1 + 1]
+    return float(s.mean()) if len(s) else 0.0
+
+
+def detect(res, log=print):
+    res = Path(res)
+    ps = pd.read_csv(res / "possession.csv")
+    H = json.loads((res / "halves.json").read_text())
+    ball = pd.read_csv(res / "ball.csv")
+    seen = ps.frame.map(dict(zip(ball.frame, ball.kind == "seen"))).fillna(False).values
+    off = ~(ps.ball_x_m.between(-3, L + 3) & ps.ball_y_m.between(-3, W + 3))
+    ps.loc[off, ["ball_x_m", "ball_y_m"]] = np.nan
+    restarts = H.get("restarts", [])
+    sp = _spells(ps)
+    dead = [(r - 55, r) for r in restarts]  # after a goal until the kick-off: celebrations, not play
+    sp = sp[[not any(a <= t0 <= b for a, b in dead) for t0 in sp.t0]].reset_index(drop=True)
+    t, bx, by = ps.time_s.values, ps.ball_x_m.values, ps.ball_y_m.values
+    ev = []
+    for a, b in zip(sp.to_dict("records"), sp.iloc[1:].to_dict("records")):
+        half = 1 if a["t1"] < H["k2"] else 2
+        if a["t1"] < H["k1"] or a["t1"] > H.get("end", 1e9):
+            continue
+        right = _attack_right(a["team"], half, H)
+        gap = b["t0"] - a["t1"]
+        conf = round(_seen_frac(seen, a["i1"], b["i0"]), 2)
+        # --- shot: between the two spells the ball reaches the goal mouth the holder attacks, fast ---
+        gx = L if right else 0.0
+        seg = slice(a["i1"], min(b["i0"], a["i1"] + 60) + 1)
+        sx, sy, st = bx[seg], by[seg], t[seg]
+        ok = np.isfinite(sx)
+        shot = False
+        if ok.sum() >= 2 and np.isfinite(a["x1"]):
+            near = ok & (np.abs(sx - gx) < 3.0) & (np.abs(sy - W / 2) < 10)
+            if near.any():
+                k = np.flatnonzero(near)[0]
+                d = np.hypot(sx[k] - a["x1"], sy[k] - a["y1"])
+                dt = max(st[k] - st[0], 1e-3)
+                if d > 6 and d / dt > 8 and _goal_dist(a["x1"], a["y1"], right) < 35:
+                    shot = True
+        if shot:
+            goal = any(0 < r - a["t1"] < 150 for r in restarts) and not any(
+                e["type"] == "shot" and e["outcome"] == "goal" and any(0 < r - e["t"] < 150 for r in restarts) for e in ev)
+            ev.append(dict(t=round(a["t1"], 2), half=half, type="shot", team=a["team"], track=a["track"],
+                           to_track=None, x0=a["x1"], y0=a["y1"], x1=gx, y1=W / 2,
+                           outcome="goal" if goal else ("saved/blocked" if b["team"] != a["team"] else "off target/recovered"),
+                           progressive=False, into_box=False, dist_to_goal=round(_goal_dist(a["x1"], a["y1"], right), 1),
+                           conf=conf))
+            if b["team"] != a["team"] and gap < 4:
+                ev.append(dict(t=round(b["t0"], 2), half=half, type="save/block", team=b["team"], track=b["track"],
+                               to_track=None, x0=b["x0"], y0=b["y0"], x1=b["x0"], y1=b["y0"], outcome="",
+                               progressive=False, into_box=False, dist_to_goal=None, conf=conf))
+            continue
+        if gap > 5 or not (np.isfinite(a["x1"]) and np.isfinite(b["x0"])):
+            continue  # ball lost from view or out of play: no event
+        d = float(np.hypot(b["x0"] - a["x1"], b["y0"] - a["y1"]))
+        same = a["team"] == b["team"]
+        if not same and d >= 3 and (b["t1"] - b["t0"] < DUEL_KEEP or d < 5):
+            continue  # a touch by an opponent who did not keep it: not a clear turnover
+        if same and a["track"] == b["track"]:
+            continue
+        if same and d < 3 and gap < 0.8:
+            continue  # the same player picked up by a new track, or a tiny lay-off: not counted
+        if not same and d < 3:
+            if b["t1"] - b["t0"] < DUEL_KEEP:
+                continue  # a 50-50 that nobody really won
+            ev.append(dict(t=round(b["t0"], 2), half=half, type="tackle/duel won", team=b["team"], track=b["track"],
+                           to_track=a["track"], x0=b["x0"], y0=b["y0"], x1=b["x0"], y1=b["y0"], outcome="won",
+                           progressive=False, into_box=False, dist_to_goal=None, conf=conf))
+            continue
+        d0, d1 = _goal_dist(a["x1"], a["y1"], right), _goal_dist(b["x0"], b["y0"], right)
+        own40 = (a["x1"] < 0.4 * L) if right else (a["x1"] > 0.6 * L)
+        prog = same and not own40 and (d0 - d1 >= 10 or (_in_box(b["x0"], b["y0"], right) and not _in_box(a["x1"], a["y1"], right)))
+        ev.append(dict(t=round(a["t1"], 2), half=half, type="pass", team=a["team"], track=a["track"], to_track=b["track"],
+                       x0=a["x1"], y0=a["y1"], x1=b["x0"], y1=b["y0"], outcome="complete" if same else "intercepted",
+                       progressive=bool(prog), into_box=bool(same and _in_box(b["x0"], b["y0"], right)),
+                       dist_to_goal=round(d0, 1), conf=conf))
+        if not same:
+            ev.append(dict(t=round(b["t0"], 2), half=half, type="interception", team=b["team"], track=b["track"],
+                           to_track=a["track"], x0=b["x0"], y0=b["y0"], x1=b["x0"], y1=b["y0"], outcome="",
+                           progressive=False, into_box=False, dist_to_goal=None, conf=conf))
+    # carries: a spell in which the holder moves the ball 10 m+ towards goal (progressive carry)
+    for a in sp.to_dict("records"):
+        if not (np.isfinite(a["x0"]) and np.isfinite(a["x1"])) or a["t1"] - a["t0"] < 0.8:
+            continue
+        half = 1 if a["t0"] < H["k2"] else 2
+        right = _attack_right(a["team"], half, H)
+        gain = _goal_dist(a["x0"], a["y0"], right) - _goal_dist(a["x1"], a["y1"], right)
+        if gain >= 10:
+            ev.append(dict(t=round(a["t0"], 2), half=half, type="progressive carry", team=a["team"], track=a["track"],
+                           to_track=None, x0=a["x0"], y0=a["y0"], x1=a["x1"], y1=a["y1"], outcome="",
+                           progressive=True, into_box=bool(_in_box(a["x1"], a["y1"], right)),
+                           dist_to_goal=None, conf=round(_seen_frac(seen, a["i0"], a["i1"]), 2)))
+    e = pd.DataFrame(ev).sort_values("t").reset_index(drop=True)
+    e.loc[e.outcome == "goal", "outcome"] = "saved/blocked"
+    gpath = res / "goals.csv"
+    goals = pd.read_csv(gpath) if gpath.exists() and gpath.stat().st_size > 5 else pd.DataFrame()
+    for g in goals.to_dict("records"):
+        r = min((x for x in restarts if x > g["video_s"]), default=g["video_s"] + 60)
+        right = _attack_right(g["team"], g["half"], H)
+        # the moment the ball first reached that goal mouth: the shot is the last attacking spell before it
+        gx = L if right else 0.0
+        w = ps[ps.time_s.between(r - 150, r) & ((ps.ball_x_m - gx).abs() < 3) & ((ps.ball_y_m - W / 2).abs() < 6)]
+        if len(w):  # several visits (a saved shot, then the goal): take the start of the last visit
+            grp = (w.time_s.diff() > 10).cumsum()
+            tg = float(w.time_s[grp == grp.iloc[-1]].iloc[0])
+        else:
+            tg = r - 10
+        cand = sp[(sp.team == g["team"]) & (sp.t1 < tg) & (sp.t1 > r - 150)].copy()
+        cand = cand[[np.isfinite(x) and _goal_dist(x, y, right) < 35 for x, y in zip(cand.x1, cand.y1)]]
+        if not len(cand):
+            continue
+        a = cand.iloc[-1]
+        prev = e[(e.type == "shot") & (e.team == g["team"]) & (e.t.between(a.t1 - 1, a.t1 + 3))]
+        if len(prev):
+            e.loc[prev.index[-1], "outcome"] = "goal"
+        else:
+            e = pd.concat([e, pd.DataFrame([dict(t=round(a.t1, 2), half=g["half"], type="shot", team=g["team"],
+                                                 track=int(a.track), to_track=None, x0=a.x1, y0=a.y1,
+                                                 x1=L if right else 0.0, y1=W / 2, outcome="goal", progressive=False,
+                                                 into_box=False, dist_to_goal=round(_goal_dist(a.x1, a.y1, right), 1),
+                                                 conf=0.5)])]).sort_values("t").reset_index(drop=True)
+    # shot assists / assists: the completed pass that led straight to a shot by the receiver
+    e["key_pass"] = False
+    e["assist"] = False
+    for i in e.index[e.type == "shot"]:
+        prev = e[(e.index < i) & (e.type == "pass") & (e.t > e.at[i, "t"] - 8)]
+        if len(prev) and prev.iloc[-1].outcome == "complete" and prev.iloc[-1].to_track == e.at[i, "track"]:
+            j = prev.index[-1]
+            e.at[j, "key_pass"] = True
+            e.at[j, "assist"] = e.at[i, "outcome"] == "goal"
+    for c in ("x0", "y0", "x1", "y1"):
+        e[c] = e[c].astype(float).round(1)
+    e.to_csv(res / "events.csv", index=False)
+
+    # per-track counts (the tagging tool joins tracks into players)
+    g = e.groupby("track")
+    pe = pd.DataFrame(dict(
+        team=g.team.first(),
+        passes=g.apply(lambda d: (d.type == "pass").sum()),
+        passes_complete=g.apply(lambda d: ((d.type == "pass") & (d.outcome == "complete")).sum()),
+        progressive_passes=g.apply(lambda d: ((d.type == "pass") & d.progressive).sum()),
+        passes_into_box=g.apply(lambda d: ((d.type == "pass") & d.into_box).sum()),
+        key_passes=g.apply(lambda d: d.key_pass.sum()),
+        assists=g.apply(lambda d: d.assist.sum()),
+        progressive_carries=g.apply(lambda d: (d.type == "progressive carry").sum()),
+        shots=g.apply(lambda d: (d.type == "shot").sum()),
+        goals=g.apply(lambda d: ((d.type == "shot") & (d.outcome == "goal")).sum()),
+        tackles_won=g.apply(lambda d: (d.type == "tackle/duel won").sum()),
+        interceptions=g.apply(lambda d: (d.type == "interception").sum()),
+        saves_blocks=g.apply(lambda d: (d.type == "save/block").sum()),
+    ))
+    pe.index.name = "track_id"
+    pe.to_csv(res / "player_events.csv")
+    tm = e.groupby(["team", "type"]).size().unstack(fill_value=0)
+    log(tm.to_string())
+    return e
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("results")
+    detect(ap.parse_args().results)
