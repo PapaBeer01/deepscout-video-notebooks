@@ -91,24 +91,32 @@ def find_halves(pos, extras, log=print):
         sc = abs(cs[i] - (tot - cs[i]))
         if sc > best:
             best, c = sc, mins[i] + 1
-    h1_left = "A" if pm.loc[:c - 1].sum() >= 0 else "B"
+    pre, post = (pm.loc[:c - 1].sum(), pm.loc[c:].sum()) if c is not None else (pm.sum(), 0)
+    two_halves = pre * post < 0 and min(abs(pre), abs(post)) > 0.2 * max(abs(pre), abs(post))
+    h1_left = "A" if (pre if two_halves else pm.sum()) >= 0 else "B"
     side1 = "L" if h1_left == "A" else "R"
     k = _clusters(_kickoffs(o))
-    k2c = k[(k.side != side1) & (k.n >= 5) & k.t.between((c - 4) * 60, (c + 8) * 60)]
-    k2 = float(k2c.t.min()) if len(k2c) else c * 60.0
+    if two_halves:
+        k2c = k[(k.side != side1) & (k.n >= 5) & k.t.between((c - 4) * 60, (c + 8) * 60)]
+        k2 = float(k2c.t.min()) if len(k2c) else c * 60.0
+    else:  # one half only (e.g. a first-half video): the ends never swap
+        k2 = float(pos.time_s.max()) + 1
+        log("halves: no change of ends found, treating the video as one half")
     gt = extras[extras.cls == "gametime"]
     k1 = None
     if len(gt):  # the match clock appears on the scoreboard at kick-off: first run of 3+ minutes with it on screen
         per = gt.groupby((gt.t // 60).astype(int)).size()
         on = [m for m in per.index if per.get(m, 0) >= 10]
         for m in on:
-            if sum(per.get(m + i, 0) >= 10 for i in range(8)) >= 7 and m * 60 < k2 - 30 * 60:
+            if sum(per.get(m + i, 0) >= 10 for i in range(8)) >= 7 and m * 60 < k2 - 20 * 60:
                 k1 = float(gt.t[(gt.t >= m * 60)].min())
                 break
     if k1 is None:
-        k1c = k[(k.side == side1) & (k.n >= 2) & (k.t < k2 - 30 * 60)]
+        k1c = k[(k.side == side1) & (k.n >= 2) & (k.t < k2 - 20 * 60)]
         k1 = float(k1c.t.min()) if len(k1c) else float(pos.time_s.min())
     end = float(gt.t.max()) if len(gt) else float(pos.time_s.max())
+    if not two_halves:
+        end = k2 - 1
     log(f"halves: kick-off {k1 / 60:.1f} min, 2nd half {k2 / 60:.1f} min, end {end / 60:.1f} min (video time); "
         f"team {h1_left} defends the left goal in the 1st half")
     # other restarts from the centre spot inside a half are likely goals (the team that conceded kicks off)
