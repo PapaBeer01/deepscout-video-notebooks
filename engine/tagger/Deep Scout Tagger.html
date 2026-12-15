@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deep Scout Tagger</title>
+<style>
+  :root { --bg:#0f1418; --panel:#182028; --line:#2a3540; --text:#e8edf1; --mute:#93a1ad; --acc:#3fb37f; --bad:#e0605a; --warn:#e8b54a; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--text); }
+  header { position:sticky; top:0; z-index:5; background:#0b0f12; border-bottom:1px solid var(--line); padding:10px 16px; display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+  header h1 { font-size:16px; margin:0 12px 0 0; letter-spacing:.3px; }
+  nav button { background:none; border:0; color:var(--mute); padding:8px 12px; font:inherit; cursor:pointer; border-radius:8px; }
+  nav button.on { color:var(--text); background:var(--panel); }
+  .spacer { flex:1; }
+  .btn { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:7px 12px; font:inherit; cursor:pointer; }
+  .btn:hover { border-color:#3c4a57; }
+  .btn.acc { background:var(--acc); border-color:var(--acc); color:#06120c; font-weight:600; }
+  .btn.bad { border-color:var(--bad); color:#ffb3ae; }
+  main { padding:16px; max-width:1400px; margin:0 auto; }
+  .hint { color:var(--mute); margin:0 0 14px; }
+  .start { max-width:620px; margin:60px auto; background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:28px; }
+  .start h2 { margin-top:0; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:12px; }
+  select, input[type=text], input[type=number] { background:#0b0f12; color:var(--text); border:1px solid var(--line); border-radius:7px; padding:6px 8px; font:inherit; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(250px, 1fr)); gap:12px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:10px; position:relative; }
+  .card.sel { outline:2px solid var(--warn); }
+  .card.done { border-color:#2d6b4f; }
+  .card.gone { opacity:.45; }
+  .pics { display:flex; gap:4px; height:120px; margin-bottom:8px; }
+  .pics img { height:120px; width:auto; max-width:25%; object-fit:cover; border-radius:6px; background:#000; flex:1; }
+  .chip { display:inline-block; width:10px; height:10px; border-radius:3px; margin-right:6px; vertical-align:middle; }
+  .meta { color:var(--mute); font-size:12px; }
+  .who { font-weight:600; margin:2px 0 6px; }
+  .card .ctl { display:flex; gap:6px; flex-wrap:wrap; }
+  .card .ctl select { flex:1; min-width:0; }
+  .tick { position:absolute; top:8px; right:8px; width:18px; height:18px; }
+  .ev { display:grid; grid-template-columns: minmax(280px, 460px) 1fr; gap:14px; background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:12px; margin-bottom:12px; }
+  .ev video { width:100%; border-radius:8px; background:#000; }
+  .ev.ok { border-color:#2d6b4f; } .ev.no { border-color:#6b2d2d; opacity:.6; }
+  .tag { display:inline-block; padding:2px 8px; border-radius:20px; background:#24303b; font-size:12px; margin-right:6px; }
+  table { border-collapse:collapse; width:100%; font-size:13px; }
+  th, td { padding:6px 8px; border-bottom:1px solid var(--line); text-align:right; white-space:nowrap; }
+  th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align:left; }
+  th { position:sticky; top:0; background:#0b0f12; color:var(--mute); font-weight:500; cursor:pointer; }
+  .tablewrap { overflow:auto; max-height:72vh; border:1px solid var(--line); border-radius:10px; }
+  .pill { font-size:12px; color:var(--mute); }
+  .bar { height:6px; background:#24303b; border-radius:4px; overflow:hidden; width:160px; display:inline-block; vertical-align:middle; }
+  .bar i { display:block; height:100%; background:var(--acc); }
+  @media (max-width:700px){ .ev{ grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Deep Scout Tagger</h1>
+  <nav id="nav" hidden>
+    <button data-tab="players" class="on">1 · Players</button>
+    <button data-tab="review">2 · Review events</button>
+    <button data-tab="stats">3 · Stats &amp; export</button>
+  </nav>
+  <div class="spacer"></div>
+  <span id="progress" class="pill"></span>
+</header>
+<main id="app">
+  <div class="start">
+    <h2>Open a review pack</h2>
+    <p class="hint">Pick the <b>review_pack</b> folder from a Deep Scout run (unzip it first). Everything stays on this computer; nothing is uploaded.</p>
+    <div class="row"><input type="file" id="pick" webkitdirectory directory multiple></div>
+    <p class="hint">Your work is saved in this browser as you go. To move it to another computer or share it, use <b>Export</b> on tab 3, and <b>Load tags</b> there to continue.</p>
+  </div>
+</main>
+<script>
+"use strict";
+const $ = (s, el=document) => el.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+let M = null, FILES = {}, URLS = {}, KEY = "";
+let S = { players:{}, chainPlayer:{}, gone:{}, evFix:{}, minutes:{} };   // the user's work
+let tab = "players", sel = new Set(), filt = { team:"all", show:"untagged", ev:"doubtful" };
+
+function url(name){ if(!name || !FILES[name]) return ""; return URLS[name] ||= URL.createObjectURL(FILES[name]); }
+function save(){ try { localStorage.setItem(KEY, JSON.stringify(S)); } catch(e){} progress(); }
+function load(){ try { const s = JSON.parse(localStorage.getItem(KEY) || "null"); if (s) S = Object.assign(S, s); } catch(e){} }
+
+$("#pick").addEventListener("change", async ev => {
+  for (const f of ev.target.files) {
+    const p = (f.webkitRelativePath || f.name).split("/"); const name = p[p.length-1];
+    if (name === "manifest.json") FILES.manifest = f; else FILES[name] = f;
+  }
+  if (!FILES.manifest) { alert("No manifest.json in that folder. Pick the review_pack folder."); return; }
+  M = JSON.parse(await FILES.manifest.text());
+  KEY = "dst:" + M.tracks.length + ":" + M.events.length + ":" + (M.events[0]?.t ?? 0);
+  load(); $("#nav").hidden = false; render();
+});
+$("#nav").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return;
+  tab = b.dataset.tab; [...$("#nav").children].forEach(x => x.classList.toggle("on", x === b)); render(); });
+
+/* ---------- lookups ---------- */
+const chainTracks = () => { const m = {}; for (const t of M.tracks) (m[t.chain] ||= []).push(t); return m; };
+function trackChain(id){ const t = M._t ||= Object.fromEntries(M.tracks.map(t => [t.id, t])); return t[id]?.chain; }
+function playerOfTrack(id){ const c = trackChain(id); return c == null ? null : S.chainPlayer[c] || null; }
+function label(pk){ const p = S.players[pk]; if (!p) return ""; return (p.number ? "#" + p.number + " " : "") + (p.name || "Player"); }
+function teamName(t){ return M.names?.[t] || t; }
+function trackName(id){ const pk = playerOfTrack(id); return pk ? label(pk) : (id == null ? "—" : "track " + id); }
+
+function progress(){
+  if (!M) return;
+  const C = chainTracks(); const ids = Object.keys(C);
+  const tagged = ids.filter(c => S.chainPlayer[c] || S.gone[c]).length;
+  const done = M.events.filter(e => e.clip).filter(e => S.evFix[e.eid]).length, tot = M.events.filter(e => e.clip).length;
+  $("#progress").innerHTML = `Players tagged ${tagged}/${ids.length} · Clips reviewed ${done}/${tot}`;
+}
+
+/* ---------- 1. players ---------- */
+function newPlayer(team){
+  const name = prompt("Player name (you can leave it blank)") ?? null; if (name === null) return null;
+  const number = prompt("Shirt number (optional)") || "";
+  const pk = "p" + Date.now().toString(36) + Math.random().toString(36).slice(2,5);
+  S.players[pk] = { name: name.trim(), number: number.trim(), team }; return pk;
+}
+function renderPlayers(){
+  const C = chainTracks();
+  const cards = Object.entries(C).map(([c, ts]) => {
+    const team = ts[0].team, seen = ts.reduce((a, t) => a + t.seen, 0);
+    const nev = M.events.filter(e => ts.some(t => t.id === e.track)).length;
+    return { c, ts, team, seen, nev, crops: (M.chains.find(x => String(x.id) === c) || {}).crops || [] };
+  }).filter(k => filt.team === "all" || k.team === filt.team)
+    .filter(k => filt.show === "all" || (filt.show === "untagged" ? !(S.chainPlayer[k.c] || S.gone[k.c]) : !!S.chainPlayer[k.c]))
+    .sort((a, b) => (a.team > b.team) - (a.team < b.team) || b.seen - a.seen);
+  const opts = team => `<option value="">Assign to…</option><option value="__new">+ New player</option>` +
+    Object.entries(S.players).filter(([, p]) => p.team === team).sort((a, b) => (+a[1].number || 99) - (+b[1].number || 99))
+      .map(([k]) => `<option value="${k}">${esc(label(k))}</option>`).join("");
+  $("#app").innerHTML = `
+  <p class="hint">Each card is one person the tracker followed (pieces already joined where it was sure). Give each a player — or mark referees, staff and fans as <b>Not a player</b>. Tick several cards and press <b>Same player</b> to join them in one go. Biggest cards first.</p>
+  <div class="row">
+    <select id="fteam"><option value="all">Both teams</option><option value="A">${esc(teamName("A"))}</option><option value="B">${esc(teamName("B"))}</option><option value="other">Other</option></select>
+    <select id="fshow"><option value="untagged">Not tagged yet</option><option value="tagged">Tagged</option><option value="all">All</option></select>
+    <button class="btn" id="merge">Same player (${sel.size})</button>
+    <button class="btn" id="clearsel">Clear ticks</button>
+    <span class="pill">${cards.length} shown</span>
+  </div>
+  <div class="grid">${cards.slice(0, 300).map(k => {
+    const pk = S.chainPlayer[k.c];
+    return `<div class="card ${pk ? "done" : ""} ${S.gone[k.c] ? "gone" : ""} ${sel.has(k.c) ? "sel" : ""}" data-c="${k.c}" data-team="${k.team}">
+      <input type="checkbox" class="tick" ${sel.has(k.c) ? "checked" : ""}>
+      <div class="pics">${k.crops.map(n => `<img loading="lazy" src="${url(n)}" alt="">`).join("") || '<span class="meta">no photo</span>'}</div>
+      <div class="who"><span class="chip" style="background:${M.colours?.[k.team] || "#888"}"></span>${pk ? esc(label(pk)) : S.gone[k.c] ? "Not a player" : "Untagged"}</div>
+      <div class="meta">${esc(teamName(k.team))} · seen ${(k.seen / 60).toFixed(1)} min · ${k.nev} on-ball actions · ${k.ts.length} piece${k.ts.length > 1 ? "s" : ""}</div>
+      <div class="ctl" style="margin-top:8px"><select class="as">${opts(k.team)}</select>
+        <button class="btn gone">${S.gone[k.c] ? "Undo" : "Not a player"}</button></div></div>`; }).join("")}</div>`;
+  $("#fteam").value = filt.team; $("#fshow").value = filt.show;
+  $("#fteam").onchange = e => { filt.team = e.target.value; render(); };
+  $("#fshow").onchange = e => { filt.show = e.target.value; render(); };
+  $("#clearsel").onclick = () => { sel.clear(); render(); };
+  $("#merge").onclick = () => {
+    if (sel.size < 2) { alert("Tick two or more cards first."); return; }
+    const cs = [...sel]; const team = $(`.card[data-c="${cs[0]}"]`)?.dataset.team || "A";
+    let pk = cs.map(c => S.chainPlayer[c]).find(Boolean) || newPlayer(team); if (!pk) return;
+    cs.forEach(c => { S.chainPlayer[c] = pk; delete S.gone[c]; }); sel.clear(); save(); render();
+  };
+  $("#app").querySelectorAll(".card").forEach(el => {
+    const c = el.dataset.c;
+    el.querySelector(".tick").onchange = e => { e.target.checked ? sel.add(c) : sel.delete(c); el.classList.toggle("sel", e.target.checked); $("#merge").textContent = `Same player (${sel.size})`; };
+    el.querySelector(".as").onchange = e => { let v = e.target.value; if (!v) return;
+      if (v === "__new") { v = newPlayer(el.dataset.team); if (!v) { e.target.value = ""; return; } }
+      S.chainPlayer[c] = v; delete S.gone[c]; save(); render(); };
+    el.querySelector(".gone").onclick = () => { if (S.gone[c]) delete S.gone[c]; else { S.gone[c] = 1; delete S.chainPlayer[c]; } save(); render(); };
+  });
+}
+
+/* ---------- 2. review ---------- */
+const TYPES = ["pass", "shot", "tackle/duel won", "interception", "recovery", "progressive carry", "save/block", "throw-in", "corner", "clearance", "foul", "dribble"];
+function renderReview(){
+  let evs = M.events.filter(e => e.clip);
+  if (filt.ev === "doubtful") evs = evs.filter(e => !S.evFix[e.eid]);
+  const playersOf = team => Object.entries(S.players).filter(([, p]) => p.team === team);
+  $("#app").innerHTML = `
+  <p class="hint">Short clips of every shot, key action and the events the program was least sure of. Mark each one: correct, not an event, or fix its type / player. Only these need you — everything else is counted automatically.</p>
+  <div class="row"><select id="fev"><option value="doubtful">Not reviewed yet</option><option value="all">All clips</option></select><span class="pill">${evs.length} shown</span></div>
+  ${evs.slice(0, 80).map(e => { const f = S.evFix[e.eid] || {}; const type = f.type || e.type; const who = f.player ? label(f.player) : trackName(e.track);
+    return `<div class="ev ${f.ok === true ? "ok" : f.ok === false ? "no" : ""}" data-e="${e.eid}" data-team="${e.team}">
+      <video src="${url(e.clip)}" controls muted playsinline preload="metadata"></video>
+      <div>
+        <div style="margin-bottom:6px"><span class="tag">${esc(type)}</span><span class="tag">${esc(teamName(e.team))}</span>
+          <span class="tag">${Math.floor(e.t / 60)}'${String(Math.floor(e.t % 60)).padStart(2, "0")}</span>
+          ${e.outcome ? `<span class="tag">${esc(e.outcome)}</span>` : ""}${e.xg != null && e.type === "shot" ? `<span class="tag">xG ${(+e.xg).toFixed(2)}</span>` : ""}</div>
+        <div class="who">${esc(who)}${e.to_track != null && e.type === "pass" ? ` → ${esc(trackName(e.to_track))}` : ""}</div>
+        <div class="meta">Program confidence <span class="bar"><i style="width:${Math.round((e.conf || 0) * 100)}%"></i></span></div>
+        <div class="row" style="margin-top:10px">
+          <button class="btn acc ok">✓ Correct</button><button class="btn bad no">✗ Not an event</button>
+          <select class="ty">${TYPES.map(t => `<option ${t === type ? "selected" : ""}>${t}</option>`).join("")}</select>
+          <select class="pl"><option value="">Player: as detected</option>${playersOf(e.team).map(([k]) => `<option value="${k}" ${f.player === k ? "selected" : ""}>${esc(label(k))}</option>`).join("")}</select>
+        </div></div></div>`; }).join("")}`;
+  $("#fev").value = filt.ev; $("#fev").onchange = e => { filt.ev = e.target.value; render(); };
+  $("#app").querySelectorAll(".ev").forEach(el => {
+    const id = el.dataset.e, fx = () => (S.evFix[id] ||= {});
+    el.querySelector(".ok").onclick = () => { fx().ok = true; save(); el.classList.add("ok"); el.classList.remove("no"); };
+    el.querySelector(".no").onclick = () => { fx().ok = false; save(); el.classList.add("no"); el.classList.remove("ok"); };
+    el.querySelector(".ty").onchange = e => { fx().type = e.target.value; fx().ok = true; save(); };
+    el.querySelector(".pl").onchange = e => { fx().player = e.target.value || undefined; fx().ok = true; save(); };
+  });
+}
+
+/* ---------- 3. stats ---------- */
+const COLS = [
+  ["minutes", "Min"], ["distance_km", "Dist km"], ["top_speed_kmh", "Top km/h"], ["sprints", "Sprints"], ["hsr_sprint_m", "HSR+spr m"],
+  ["passes", "Passes"], ["pass_pct", "Pass %"], ["progressive_passes", "Prog P"], ["final_third_passes", "F3 P"], ["box_passes", "Box P"],
+  ["forward", "Fwd"], ["sideways", "Side"], ["back", "Back"], ["long", "Long"], ["through_balls", "Through"], ["crosses", "Cross"],
+  ["key_passes", "Key P"], ["assists", "Ast"], ["xa", "xA"], ["sca", "SCA"], ["gca", "GCA"], ["xt_added", "xT+"],
+  ["progressive_carries", "Prog C"], ["carries_box", "C→box"], ["shots", "Shots"], ["goals", "Goals"], ["xg", "xG"],
+  ["tackles", "Tackles"], ["interceptions", "Int"], ["recoveries", "Recov"], ["pressures", "Press"], ["saves_blocks", "Saves/blk"],
+];
+function eventsFixed(){
+  return M.events.map(e => { const f = S.evFix[e.eid] || {}; if (f.ok === false) return null;
+    return Object.assign({}, e, { type: f.type || e.type, _player: f.player || playerOfTrack(e.track) }); }).filter(Boolean);
+}
+function computeStats(){
+  const C = chainTracks(), P = {};
+  const blank = (key, team, name, number) => ({ key, team, name, number, seen_s: 0, distance_m: 0, top_speed_kmh: 0, sprints: 0, hsr_sprint_m: 0,
+    passes: 0, passes_ok: 0, progressive_passes: 0, final_third_passes: 0, box_passes: 0, forward: 0, sideways: 0, back: 0, long: 0, through_balls: 0,
+    crosses: 0, key_passes: 0, assists: 0, xa: 0, sca: 0, gca: 0, xt_added: 0, progressive_carries: 0, carries_box: 0, shots: 0, goals: 0, xg: 0,
+    tackles: 0, interceptions: 0, recoveries: 0, pressures: 0, saves_blocks: 0 });
+  for (const [k, p] of Object.entries(S.players)) P[k] = blank(k, p.team, p.name, p.number);
+  const phys = Object.fromEntries((M.physical || []).map(r => [r.track_id, r]));
+  const tst = Object.fromEntries((M.track_stats || []).map(r => [r.track_id, r]));
+  for (const [c, ts] of Object.entries(C)) { const pk = S.chainPlayer[c]; if (!pk || !P[pk]) continue;
+    for (const t of ts) { const r = phys[t.id]; P[pk].seen_s += t.seen;
+      if (r) { P[pk].distance_m += r.distance_m || 0; P[pk].sprints += r.sprints || 0; P[pk].hsr_sprint_m += (r.hsr_m || 0) + (r.sprint_m || 0);
+        P[pk].top_speed_kmh = Math.max(P[pk].top_speed_kmh, r.top_speed_kmh || 0); }
+      P[pk].pressures += tst[t.id]?.pressures || 0; } }
+  for (const e of eventsFixed()) { const p = P[e._player]; if (!p) continue; const ty = e.type;
+    if (ty === "pass" || ty === "throw-in" || ty === "corner") { p.passes++; if (e.outcome === "complete") p.passes_ok++;
+      if (e.progressive && e.outcome === "complete") p.progressive_passes++; if (e.final_third_entry) p.final_third_passes++;
+      if (e.box_entry) p.box_passes++; if (e.direction) p[e.direction]++; if (e.length === "long") p.long++;
+      if (e.through_ball) p.through_balls++; if (e.cross) p.crosses++; }
+    if (e.key_pass) p.key_passes++; if (e.assist) p.assists++; p.xa += +e.xa || 0; if (e.sca) p.sca++; if (e.gca) p.gca++;
+    if (e.xt_added != null) p.xt_added += +e.xt_added || 0;
+    if (ty === "progressive carry") { p.progressive_carries++; if (e.box_entry) p.carries_box++; }
+    if (ty === "shot") { p.shots++; if (e.outcome === "goal") p.goals++; p.xg += +e.xg || 0; }
+    if (ty === "tackle/duel won") p.tackles++; if (ty === "interception") p.interceptions++; if (ty === "recovery") p.recoveries++;
+    if (ty === "save/block") p.saves_blocks++; }
+  for (const p of Object.values(P)) { p.minutes = +(S.minutes[p.key] || (p.seen_s / 60)).toFixed(1); p.distance_km = +(p.distance_m / 1000).toFixed(2);
+    p.pass_pct = p.passes ? Math.round(p.passes_ok / p.passes * 100) : ""; p.xa = +p.xa.toFixed(2); p.xg = +p.xg.toFixed(2);
+    p.xt_added = +p.xt_added.toFixed(3); p.hsr_sprint_m = Math.round(p.hsr_sprint_m); p.top_speed_kmh = +p.top_speed_kmh.toFixed(1); }
+  return Object.values(P);
+}
+let sortBy = "minutes", per90 = false;
+function renderStats(){
+  const rows = computeStats().sort((a, b) => (b[sortBy] || 0) - (a[sortBy] || 0));
+  const v = (p, k) => { const x = p[k]; if (!per90 || ["minutes", "pass_pct", "top_speed_kmh"].includes(k) || x === "" || !p.minutes) return x;
+    return +(x / p.minutes * 90).toFixed(2); };
+  $("#app").innerHTML = `
+  <p class="hint">Stats for every tagged player. <b>Min</b> starts as the minutes the camera saw him — type the real minutes played for correct per-90 numbers. Untagged pieces are left out until you tag them.</p>
+  <div class="row"><label><input type="checkbox" id="p90" ${per90 ? "checked" : ""}> Per 90</label>
+    <button class="btn acc" id="exp">Export (stats CSV + tags)</button><label class="btn">Load tags<input type="file" id="imp" accept=".json" hidden></label>
+    <span class="pill">${rows.length} players</span></div>
+  <div class="tablewrap"><table><thead><tr><th>Player</th><th>Team</th>${COLS.map(([k, h]) => `<th data-k="${k}">${h}</th>`).join("")}</tr></thead>
+  <tbody>${rows.map(p => `<tr><td>${esc(label(p.key))}</td><td>${esc(teamName(p.team))}</td>${COLS.map(([k]) => k === "minutes"
+    ? `<td><input type="number" min="0" max="130" step="1" data-p="${p.key}" value="${p.minutes}" style="width:64px"></td>` : `<td>${v(p, k)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+  $("#p90").onchange = e => { per90 = e.target.checked; render(); };
+  $("#app").querySelectorAll("th[data-k]").forEach(th => th.onclick = () => { sortBy = th.dataset.k; render(); });
+  $("#app").querySelectorAll("input[data-p]").forEach(i => i.onchange = () => { S.minutes[i.dataset.p] = +i.value || undefined; save(); render(); });
+  $("#exp").onclick = () => exportAll(rows);
+  $("#imp").onchange = async e => { const f = e.target.files[0]; if (!f) return; const d = JSON.parse(await f.text());
+    if (d.state) { S = Object.assign({ players:{}, chainPlayer:{}, gone:{}, evFix:{}, minutes:{} }, d.state); save(); render(); alert("Tags loaded."); } };
+}
+function download(name, text, type){ const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); }
+function exportAll(rows){
+  const head = ["player", "number", "team", ...COLS.map(c => c[0])];
+  const line = a => a.map(x => /[",\n]/.test(String(x ?? "")) ? `"${String(x).replace(/"/g, '""')}"` : (x ?? "")).join(",");
+  const csv = [line(head), ...rows.map(p => line([S.players[p.key]?.name || "", S.players[p.key]?.number || "", teamName(p.team), ...COLS.map(c => p[c[0]])]))].join("\n");
+  const tot = {}; for (const p of rows) { const t = teamName(p.team); tot[t] ||= {}; for (const [k] of COLS) if (typeof p[k] === "number" && !["pass_pct", "top_speed_kmh", "minutes"].includes(k)) tot[t][k] = +((tot[t][k] || 0) + p[k]).toFixed(3); }
+  const teams = Object.keys(tot); const tcsv = [line(["stat", ...teams]), ...Object.keys(tot[teams[0]] || {}).map(k => line([k, ...teams.map(t => tot[t][k])]))].join("\n");
+  const base = `${teamName("A")} v ${teamName("B")}`.replace(/[^\w .-]+/g, "");
+  download(`${base} - player stats.csv`, csv, "text/csv"); setTimeout(() => download(`${base} - team stats (tagged players).csv`, tcsv, "text/csv"), 300);
+  setTimeout(() => download(`${base} - tags.json`, JSON.stringify({ version: 1, key: KEY, names: M.names, state: S }, null, 1), "application/json"), 600);
+}
+
+function render(){ if (!M) return; ({ players: renderPlayers, review: renderReview, stats: renderStats })[tab](); progress(); window.scrollTo(0, 0); }
+</script>
+</body>
+</html>
