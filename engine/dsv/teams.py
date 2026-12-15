@@ -1,5 +1,6 @@
 """Team split by shirt colour, decided per tracklet (a whole track), not per frame."""
 import cv2
+from collections import defaultdict
 import numpy as np
 from sklearn.cluster import KMeans
 
@@ -62,3 +63,83 @@ def assign_teams(track_feats, track_len):
         return tuple(int(v) for v in cv2.cvtColor(np.uint8([[c]]), cv2.COLOR_LAB2BGR)[0, 0])
 
     return out, {"A": to_bgr(ca), "B": to_bgr(cb), "other": (170, 170, 170)}
+
+
+def split_switches(S, min_run=6, smooth=5):
+    """A track that jumps from one player to another (two players crossing) keeps the shirt colour of its
+    first stretch, so a white player can end up counted as navy. Using the shirt colour sampled along the
+    whole track, split it into separate tracks where the colour group changes for good. Returns #splits."""
+    featf = S.get("featf")
+    if not featf:
+        return 0
+    tlen = defaultdict(int)
+    for r in S["rows"]:
+        tlen[r[3]] += 1
+    teams, _ = assign_teams(S["feats"], tlen)
+    cen = {}
+    for tm in ("A", "B"):
+        fs = [np.median(np.array(S["feats"][t]), axis=0) for t in teams if teams[t] == tm and S["feats"].get(t)]
+        if fs:
+            cen[tm] = np.median(np.array(fs), axis=0)
+    if len(cen) < 2:
+        return 0
+    gap = float(np.linalg.norm(cen["A"] - cen["B"]))
+
+    def lab(f):
+        da, db = np.linalg.norm(f - cen["A"]), np.linalg.norm(f - cen["B"])
+        if min(da, db) > 0.6 * gap:
+            return "o"  # referee / keeper / staff colour
+        return "A" if da < db else "B"
+
+    cuts = {}
+    for tid, ff in featf.items():
+        if len(ff) < 2 * min_run:
+            continue
+        ls = [lab(f) for _, f in ff]
+        # majority over a small window, to ignore single bad samples (shadow, overlap)
+        sm = []
+        for i in range(len(ls)):
+            w = ls[max(0, i - smooth // 2):i + smooth // 2 + 1]
+            sm.append(max(set(w), key=w.count))
+        runs, start = [], 0
+        for i in range(1, len(sm) + 1):
+            if i == len(sm) or sm[i] != sm[start]:
+                runs.append((sm[start], start, i))
+                start = i
+        runs = [r for r in runs if r[2] - r[1] >= min_run]
+        frames_cut = []
+        for (l1, a1, b1), (l2, a2, b2) in zip(runs, runs[1:]):
+            if l1 != l2:
+                frames_cut.append(ff[a2][0])
+        if frames_cut:
+            cuts[tid] = (frames_cut, ff)
+    if not cuts:
+        return 0
+    nxt = max([r[3] for r in S["rows"]] + [S.get("nextid", 0)]) + 1
+    newid = {}
+    for tid, (fc, ff) in cuts.items():
+        ids = [tid]
+        for _ in fc:
+            ids.append(nxt)
+            nxt += 1
+        newid[tid] = (fc, ids)
+        for k, nid in enumerate(ids):
+            lo = fc[k - 1] if k > 0 else -1
+            hi = fc[k] if k < len(fc) else 10 ** 12
+            seg = [f for fr, f in ff if lo <= fr < hi]
+            S["feats"][nid] = seg[:25]
+            S["featf"][nid] = [(fr, f) for fr, f in ff if lo <= fr < hi]
+    rows = []
+    for r in S["rows"]:
+        if r[3] in newid:
+            fc, ids = newid[r[3]]
+            k = sum(r[0] >= c for c in fc)
+            if k:
+                r = r[:3] + (ids[k],) + r[4:]
+        rows.append(r)
+    S["rows"] = rows
+    roles = S.get("roles", {})
+    for tid, (fc, ids) in newid.items():
+        for nid in ids[1:]:
+            roles[nid] = dict(roles.get(tid, {"player": 1}))
+    return sum(len(v[0]) for v in cuts.values())

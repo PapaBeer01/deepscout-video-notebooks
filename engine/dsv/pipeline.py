@@ -15,7 +15,7 @@ import numpy as np
 from . import ball as ballmod
 from .detect import make_detector
 from .field import FieldInfo, colour_hist, is_cut
-from .teams import assign_teams, shirt_feature
+from .teams import assign_teams, shirt_feature, split_switches
 from .tracker import CameraMotion, Tracker
 
 
@@ -134,6 +134,12 @@ def pass1(video, out, cfg, start=0.0, end=None, log=print):
                     f = feats[j]
                     if f is not None and len(S["feats"][tid]) < 25:
                         S["feats"][tid].append(f)
+                    if f is not None:  # shirt colour along the whole track, to catch identity switches
+                        cnt = S.setdefault("featn", {})
+                        cnt[tid] = cnt.get(tid, 0) + 1
+                        ff = S.setdefault("featf", {}).setdefault(tid, [])
+                        if cnt[tid] % 3 == 1 and len(ff) < 600:
+                            ff.append((fi, f))
                     boxes.append(b)
                 S["last_boxes"] = np.array(boxes).reshape(-1, 4) if boxes else pb
             cands = ballmod.candidates(frame, field, cfg, S["last_boxes"], yb, yc)
@@ -158,6 +164,12 @@ def pass2(S, out, cfg, log=print):
     tlen = defaultdict(int)
     for r in S["rows"]:
         tlen[r[3]] += 1
+    nsplit = split_switches(S)
+    if nsplit:
+        log(f"teams: {nsplit} tracks split where the shirt colour changed (the tracker jumped to another player)")
+        tlen = defaultdict(int)
+        for r in S["rows"]:
+            tlen[r[3]] += 1
     teams, colours = assign_teams(S["feats"], tlen)
     role = {t: max(r.items(), key=lambda kv: kv[1])[0] for t, r in S.get("roles", {}).items()}
     for t, r in role.items():
