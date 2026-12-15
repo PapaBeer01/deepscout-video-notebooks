@@ -24,15 +24,20 @@ def _api_key():
 
 
 def role_of(name):
-    """Map the model's class name to our roles."""
-    n = str(name).lower()
-    if "ball" in n:
+    """Map a model's class name to our roles: ball, player, goalkeeper, referee, or "ignore".
+
+    Some datasets also label the scoreboard (score, gametime, team_name, playername), goalposts and
+    unnamed classes: those are ignored, never treated as people."""
+    n = str(name).lower().strip()
+    if n == "ball" or n.startswith("ball") or n in ("football", "sports ball"):
         return "ball"
-    if "ref" in n:
+    if "ref" in n or "linesman" in n or "lineman" in n or "official" in n or "assistant" in n:
         return "referee"
-    if "goal" in n or n in ("gk", "keeper"):
+    if n.startswith("goalkeeper") or n.startswith("goalie") or n in ("gk", "keeper"):
         return "goalkeeper"
-    return "player"
+    if (n.startswith("player") and n != "playername") or n in ("person", "people"):
+        return "player"
+    return "ignore"
 
 
 def _preds_to_list(result):
@@ -76,6 +81,8 @@ class RoboflowDetector:
         pb, pc, roles, bb, bc = [], [], [], [], []
         for x1, y1, x2, y2, c, cls in self.raw(frame):
             r = role_of(cls)
+            if r == "ignore":
+                continue
             if r == "ball":
                 bb.append((x1, y1, x2, y2)); bc.append(c)
             elif c >= self.cfg.conf:

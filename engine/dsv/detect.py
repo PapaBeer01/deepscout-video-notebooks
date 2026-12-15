@@ -61,6 +61,8 @@ class Detector:
             cf = r.boxes.conf.cpu().numpy()
             for b, c, s in zip(xyxy, cls, cf):
                 role = self.role[c] if self.custom else ("player" if c == PERSON else "ball")
+                if role == "ignore":  # scoreboard, goalposts, unnamed classes
+                    continue
                 if role == "ball":
                     bb.append(b); bc.append(s)
                 elif s >= cfg.conf:
