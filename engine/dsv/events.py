@@ -21,15 +21,25 @@ import pandas as pd
 
 L, W = 105.0, 68.0
 GOAL_Y = (W / 2 - 3.66, W / 2 + 3.66)
-MIN_SPELL = 0.5     # s on the ball to count as holding it
+MIN_SPELL = 0.3     # s on the ball to count as holding it (one-touch passes are short)
+BALL_FREE = 7.0     # m/s: a ball moving faster than this is in flight, nobody holds it
+SANDWICH = 1.0      # s: an opponent touch shorter than this inside one team's move is ignored
 DUEL_KEEP = 1.0     # s the winner must keep the ball for a tackle / duel won
 BOX_X, BOX_Y = 16.5, (W / 2 - 20.16, W / 2 + 20.16)
 
 
-def _spells(ps):
+def _spells(ps, hold_speed=None):
     """Runs of the same holder. Short gaps (ball out of reach for < 0.7 s) inside one player's run are joined."""
-    h = ps.holder_track.fillna(-1).astype(int).values
     t = ps.time_s.values
+    # ball speed from a lightly smoothed path: a ball in flight (a pass, a shot) has no holder
+    sx = ps.ball_x_m.interpolate(limit=3).rolling(5, center=True, min_periods=2).median().values
+    sy = ps.ball_y_m.interpolate(limit=3).rolling(5, center=True, min_periods=2).median().values
+    v = np.full(len(t), np.nan)
+    v[2:-2] = np.hypot(sx[4:] - sx[:-4], sy[4:] - sy[:-4]) / np.maximum(t[4:] - t[:-4], 1e-3)
+    h = ps.holder_track.fillna(-1).astype(int).values.copy()
+    # a dribbler running fast moves the ball fast too: only call it "in flight" when the ball outruns the holder
+    lim = np.full(len(t), BALL_FREE) if hold_speed is None else np.maximum(BALL_FREE, np.nan_to_num(hold_speed) + 3.0)
+    h[v > lim] = -1
     bx, by = ps.ball_x_m.values, ps.ball_y_m.values
     team = ps.holder_team.fillna("").values
     rows = []
@@ -56,6 +66,12 @@ def _spells(ps):
     sp = pd.DataFrame(out)
     # very short spells are mostly a loose ball rolling past a player, not possession
     sp = sp[(sp.t1 - sp.t0) >= MIN_SPELL].reset_index(drop=True)
+    # A - (short B touch) - A: the opponent only brushed the ball, the move goes on
+    dur = (sp.t1 - sp.t0).values
+    tm = sp.team.values
+    drop = [i for i in range(1, len(sp) - 1) if tm[i] != tm[i - 1] and tm[i - 1] == tm[i + 1]
+            and dur[i] < SANDWICH and sp.t0.iloc[i + 1] - sp.t1.iloc[i - 1] < 4]
+    sp = sp.drop(sp.index[drop]).reset_index(drop=True)
 
     def pos(i0, i1, last):
         rng = range(i1, i0 - 1, -1) if last else range(i0, i1 + 1)
@@ -97,7 +113,18 @@ def detect(res, log=print):
     off = ~(ps.ball_x_m.between(-3, L + 3) & ps.ball_y_m.between(-3, W + 3))
     ps.loc[off, ["ball_x_m", "ball_y_m"]] = np.nan
     restarts = H.get("restarts", [])
-    sp = _spells(ps)
+    hs = None
+    if (res / "positions.csv").exists():  # the holder's own running speed, to tell a fast dribble from a pass
+        pos = pd.read_csv(res / "positions.csv", usecols=["frame", "track_id", "speed_mps"])
+        step = int(np.median(np.diff(np.unique(pos.frame.values[:5000])))) or 1
+        sp_map = dict(zip(zip(pos.frame.values, pos.track_id.values), pos.speed_mps.values))
+        hs = np.array([sp_map.get((int(round(f / step) * step), int(tr)), np.nan) if np.isfinite(tr) else np.nan
+                       for f, tr in zip(ps.frame.values, ps.holder_track.values)])
+    life = {}
+    if (res / "tracklets.csv").exists():  # when each track starts and ends: a new track right where an old one
+        tl = pd.read_csv(res / "tracklets.csv")  # stopped is the same player, not a pass
+        life = {int(r.track_id): (r.first_s, r.last_s) for r in tl.itertuples()}
+    sp = _spells(ps, hs)
     dead = [(r - 55, r) for r in restarts]  # after a goal until the kick-off: celebrations, not play
     sp = sp[[not any(a <= t0 <= b for a, b in dead) for t0 in sp.t0]].reset_index(drop=True)
     t, bx, by = ps.time_s.values, ps.ball_x_m.values, ps.ball_y_m.values
@@ -146,6 +173,9 @@ def detect(res, log=print):
             continue
         if same and d < 3 and gap < 0.8:
             continue  # the same player picked up by a new track, or a tiny lay-off: not counted
+        la, lb = life.get(a["track"]), life.get(b["track"])
+        if same and la and lb and abs(lb[0] - la[1]) < 1.5 and d < 8 and lb[0] >= la[1] - 0.5:
+            continue  # the tracker lost the player and started a new track on him
         if not same and d < 3:
             if b["t1"] - b["t0"] < DUEL_KEEP:
                 continue  # a 50-50 that nobody really won
@@ -156,7 +186,8 @@ def detect(res, log=print):
         d0, d1 = _goal_dist(a["x1"], a["y1"], right), _goal_dist(b["x0"], b["y0"], right)
         own40 = (a["x1"] < 0.4 * L) if right else (a["x1"] > 0.6 * L)
         prog = same and not own40 and (d0 - d1 >= 10 or (_in_box(b["x0"], b["y0"], right) and not _in_box(a["x1"], a["y1"], right)))
-        ev.append(dict(t=round(a["t1"], 2), half=half, type="pass", team=a["team"], track=a["track"], to_track=b["track"],
+        throw = a["y1"] < 1.0 or a["y1"] > W - 1.0
+        ev.append(dict(t=round(a["t1"], 2), half=half, type="throw-in" if throw else "pass", team=a["team"], track=a["track"], to_track=b["track"],
                        x0=a["x1"], y0=a["y1"], x1=b["x0"], y1=b["y0"], outcome="complete" if same else "intercepted",
                        progressive=bool(prog), into_box=bool(same and _in_box(b["x0"], b["y0"], right)),
                        dist_to_goal=round(d0, 1), conf=conf))
