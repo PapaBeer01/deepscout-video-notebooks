@@ -70,6 +70,12 @@ def main():
         cfg.extra.update(pitch_model=a.pitch_model, pitch_points=a.pitch_points, pitch_yolo=a.pitch_yolo,
                          pitch_every_s=a.pitch_every)
         R = stage2.run(video, S, teams, colours, path, out, cfg)
+        if (S["range"][1] - S["range"][0]) / S["fps"] > 30 * 60:  # full matches: halves, tilt, report
+            try:
+                from dsv import stage3
+                stage3.run(out)
+            except Exception as e:  # never lose a long run over the report
+                print(f"stage 3 skipped: {e}")
         if not a.no_video:
             stage2.render(video, S, R, colours, path, out)
     elif not a.no_video:
