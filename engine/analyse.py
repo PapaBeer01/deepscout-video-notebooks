@@ -1,0 +1,81 @@
+"""Deep Scout Video, stage 1.
+
+Usage:
+  python analyse.py match.mp4 --mode broadcast --pitch-model PITCH_MODEL_ID     (stage 1 + 2)
+  python analyse.py match.mp4 --mode broadcast
+  python analyse.py match.mp4 --mode tactical --start 60 --end 180
+
+Writes a folder next to the video (or --out) with tracks.csv, ball.csv, frames.csv, tracklets.csv
+and check_video.mp4. If a run is stopped, run the same command again and it resumes.
+"""
+import argparse
+import shutil
+from pathlib import Path
+
+try:  # no usage reporting from the YOLO library
+    from ultralytics import settings as _ul
+    _ul.update({"sync": False})
+except Exception:
+    pass
+
+from dsv.config import for_mode
+from dsv.pipeline import pass1, pass2, pass3
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("video")
+    ap.add_argument("--mode", choices=["broadcast", "tactical"], default="broadcast")
+    ap.add_argument("--start", type=float, default=0.0, help="start time in seconds")
+    ap.add_argument("--end", type=float, default=None, help="end time in seconds")
+    ap.add_argument("--out", default=None, help="output folder")
+    ap.add_argument("--no-openvino", action="store_true", help="use plain PyTorch instead of OpenVINO")
+    ap.add_argument("--no-video", action="store_true", help="skip the check video")
+    ap.add_argument("--fresh", action="store_true", help="ignore any saved progress and start again")
+    ap.add_argument("--detector", choices=["yolo", "custom", "roboflow-local", "roboflow-cloud"], default="yolo",
+                    help="yolo = free built-in model; custom = your trained models/players_best.pt; roboflow-* = your Roboflow model (needs ROBOFLOW_API_KEY)")
+    ap.add_argument("--rf-model", default=None, help="Roboflow model id, default soccer-players-xy9vk/2")
+    ap.add_argument("--pitch-model", default=None,
+                    help="Stage 2: Roboflow pitch keypoint model id (runs on your PC); adds metres, possession, radar")
+    ap.add_argument("--pitch-yolo", default=None, help="Stage 2 with our own pitch model (weights .pt), runs locally")
+    ap.add_argument("--model", default=None, help="player detector weights for --detector custom (default models/players_best.pt)")
+    ap.add_argument("--imgsz-det", type=int, default=None, help="detector input size (e.g. 1280 for the 1280 model)")
+    ap.add_argument("--no-openvino-export", action="store_true")
+    ap.add_argument("--pitch-points", default=None, help="Stage 2 without the model: JSON of hand-marked pitch points")
+    ap.add_argument("--pitch-every", type=float, default=2.0, help="seconds between pitch model runs")
+    ap.add_argument("--det-fps", type=float, default=None)
+    ap.add_argument("--imgsz", type=int, default=None)
+    ap.add_argument("--tiles", type=int, default=None)
+    a = ap.parse_args()
+    cfg = for_mode(a.mode, det_fps=a.det_fps, imgsz=a.imgsz, tiles=a.tiles)
+    cfg.model = str(Path(__file__).with_name("yolo11n.pt"))
+    cfg.openvino = not a.no_openvino
+    cfg.detector = a.detector
+    if a.detector == "custom":
+        cfg.model = a.model or str(Path(__file__).with_name("models") / "players_best.pt")
+    if a.imgsz_det:
+        cfg.imgsz = a.imgsz_det
+    if a.rf_model:
+        cfg.rf_model = a.rf_model
+    video = Path(a.video)
+    out = Path(a.out) if a.out else video.with_name(video.stem + "_deepscout")
+    if a.fresh and out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True, exist_ok=True)
+    print(f"{video.name}: mode={cfg.mode} det_fps={cfg.det_fps} ball_fps={cfg.ball_fps} imgsz={cfg.imgsz} tiles={cfg.tiles}")
+    S = pass1(video, out, cfg, a.start, a.end)
+    teams, colours, path = pass2(S, out, cfg)
+    if a.pitch_model or a.pitch_points or a.pitch_yolo:
+        from dsv import stage2
+        cfg.extra.update(pitch_model=a.pitch_model, pitch_points=a.pitch_points, pitch_yolo=a.pitch_yolo,
+                         pitch_every_s=a.pitch_every)
+        R = stage2.run(video, S, teams, colours, path, out, cfg)
+        if not a.no_video:
+            stage2.render(video, S, R, colours, path, out)
+    elif not a.no_video:
+        pass3(video, S, teams, colours, path, out)
+    print(f"done -> {out}")
+
+
+if __name__ == "__main__":
+    main()
