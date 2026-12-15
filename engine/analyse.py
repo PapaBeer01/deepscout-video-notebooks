@@ -42,6 +42,8 @@ def main():
     ap.add_argument("--imgsz-det", type=int, default=None, help="detector input size (e.g. 1280 for the 1280 model)")
     ap.add_argument("--no-openvino-export", action="store_true")
     ap.add_argument("--pitch-points", default=None, help="Stage 2 without the model: JSON of hand-marked pitch points")
+    ap.add_argument("--pitch-track", default=None,
+                    help="Stage 2 by following the camera and snapping to the pitch lines, from seed points (JSON)")
     ap.add_argument("--pitch-every", type=float, default=2.0, help="seconds between pitch model runs")
     ap.add_argument("--det-fps", type=float, default=None)
     ap.add_argument("--imgsz", type=int, default=None)
@@ -65,9 +67,12 @@ def main():
     print(f"{video.name}: mode={cfg.mode} det_fps={cfg.det_fps} ball_fps={cfg.ball_fps} imgsz={cfg.imgsz} tiles={cfg.tiles}")
     S = pass1(video, out, cfg, a.start, a.end)
     teams, colours, path = pass2(S, out, cfg)
-    if a.pitch_model or a.pitch_points or a.pitch_yolo:
+    if a.pitch_model or a.pitch_points or a.pitch_yolo or a.pitch_track:
         from dsv import stage2
-        cfg.extra.update(pitch_model=a.pitch_model, pitch_points=a.pitch_points, pitch_yolo=a.pitch_yolo,
+        if a.pitch_track:  # follow the camera and snap to the pitch lines, from seed points
+            from dsv import pitch_track
+            stage2.homographies = pitch_track.homographies
+        cfg.extra.update(pitch_model=a.pitch_model, pitch_points=a.pitch_points, pitch_yolo=a.pitch_yolo, pitch_track=a.pitch_track,
                          pitch_every_s=a.pitch_every)
         R = stage2.run(video, S, teams, colours, path, out, cfg)
         if (S["range"][1] - S["range"][0]) / S["fps"] > 30 * 60:  # full matches: halves, tilt, report
