@@ -31,6 +31,31 @@ def _new_tracker(fps_eff, cfg, next_id):
     return t
 
 
+CROP_CLASSES = {"gametime": 5.0, "score": 5.0, "team_name": 60.0, "playername": 1.0}  # seconds between saved crops
+
+
+def _keep_extras(S, det, frame, fi, t, out):
+    """Logs scoreboard/goalpost/name-caption boxes and saves small crops for reading later (Stage 3)."""
+    ex = getattr(det, "last_extras", [])
+    if not ex:
+        return
+    rows = S.setdefault("extras", [])
+    last = S.setdefault("extra_last", {})
+    d = out / "extras"
+    h, w = frame.shape[:2]
+    for name, x1, y1, x2, y2, conf in ex:
+        rows.append((fi, round(t, 2), name, round(x1), round(y1), round(x2), round(y2), round(conf, 3)))
+        gap = CROP_CLASSES.get(name)
+        if gap is None or t - last.get(name, -1e9) < gap:
+            continue
+        last[name] = t
+        a, b = max(0, int(y1) - 4), min(h, int(y2) + 4)
+        c, e = max(0, int(x1) - 4), min(w, int(x2) + 4)
+        if b - a > 4 and e - c > 4:
+            d.mkdir(exist_ok=True)
+            cv2.imwrite(str(d / f"{name}_{fi:07d}.jpg"), frame[a:b, c:e], [cv2.IMWRITE_JPEG_QUALITY, 92])
+
+
 def pass1(video, out, cfg, start=0.0, end=None, log=print):
     cap = cv2.VideoCapture(str(video))
     fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
@@ -68,6 +93,7 @@ def pass1(video, out, cfg, start=0.0, end=None, log=print):
         pb = pc = yb = yc = None
         if wide and is_det:
             pb, pc, yb, yc = det(frame)
+            _keep_extras(S, det, frame, fi, t, out)
             keep = []
             for i, b in enumerate(pb):  # feet must stand on grass (drops crowd, benches, boards)
                 bw, bh = b[2] - b[0], b[3] - b[1]
@@ -144,6 +170,10 @@ def pass2(S, out, cfg, log=print):
     filled = sum(1 for p in path if p and p[2] == "filled")
     log(f"teams: {sum(v == 'A' for v in teams.values())} A tracks, {sum(v == 'B' for v in teams.values())} B, "
         f"{sum(v == 'other' for v in teams.values())} other | ball: seen {seen}, bridged {filled}, of {len(path)} frames")
+    with open(out / "extras.csv", "w", newline="") as fh:
+        wr = csv.writer(fh)
+        wr.writerow(["frame", "t", "cls", "x1", "y1", "x2", "y2", "conf"])
+        wr.writerows(S.get("extras", []))
     with open(out / "tracks.csv", "w", newline="") as fh:
         w = csv.writer(fh)
         w.writerow(["frame", "time_s", "segment", "track_id", "x1", "y1", "x2", "y2", "conf", "role", "team"])

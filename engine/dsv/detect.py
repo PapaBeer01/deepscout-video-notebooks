@@ -33,6 +33,8 @@ class Detector:
         self.cfg = cfg
         self.model = load_model(cfg)
         names = {int(k): str(v).lower() for k, v in self.model.names.items()}
+        self.names = names
+        self.last_extras = []
         self.custom = "player" in names.values()  # our trained model: ball/goalkeeper/player/referee
         if self.custom:
             from .rf_detect import role_of
@@ -50,6 +52,7 @@ class Detector:
             xs = np.linspace(0, w - tw, cfg.tiles).astype(int)
             crops = [(int(x), frame[:, x:x + tw]) for x in xs]
         pb, pc, bb, bc, rl = [], [], [], [], []
+        self.last_extras = []  # scoreboard, goalposts, name captions: kept for Stage 3
         for x0, img in crops:
             r = self.model.predict(img, imgsz=cfg.imgsz, conf=min(cfg.conf, 0.1),
                                    classes=None if self.custom else [PERSON, BALL], verbose=False)[0]
@@ -61,7 +64,9 @@ class Detector:
             cf = r.boxes.conf.cpu().numpy()
             for b, c, s in zip(xyxy, cls, cf):
                 role = self.role[c] if self.custom else ("player" if c == PERSON else "ball")
-                if role == "ignore":  # scoreboard, goalposts, unnamed classes
+                if role == "ignore":  # scoreboard, goalposts, unnamed classes: not players
+                    if s >= 0.3:
+                        self.last_extras.append((self.names[c], *[float(v) for v in b], float(s)))
                     continue
                 if role == "ball":
                     bb.append(b); bc.append(s)

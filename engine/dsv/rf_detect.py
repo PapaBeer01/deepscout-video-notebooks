@@ -56,6 +56,7 @@ def _preds_to_list(result):
 
 class RoboflowDetector:
     """Same interface as detect.Detector, plus .last_roles (role of each person box)."""
+    last_extras = []  # Roboflow path does not keep extras yet
 
     def __init__(self, cfg, model_id=None, backend="roboflow-local"):
         self.cfg, self.model_id, self.backend = cfg, model_id or DEFAULT_MODEL, backend
