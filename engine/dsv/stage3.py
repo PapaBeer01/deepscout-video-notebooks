@@ -187,6 +187,10 @@ def run(res, H=None, log=print, names=None, colours=None):
     pos = pd.read_csv(res / "positions.csv")
     ps = pd.read_csv(res / "possession.csv")
     ex = pd.read_csv(res / "extras.csv") if (res / "extras.csv").exists() else pd.DataFrame(columns=["t", "cls"])
+    if len(ex) and "frame" in ex and len(pos) > 1:  # time from the frame number: older runs wrote t at the wrong fps
+        q = pos[pos.frame > 0]
+        fps = float(np.median(q.frame / q.time_s))
+        ex["t"] = ex.frame / fps
     # drop frames whose pitch mapping is squashed (all players on one line, e.g. the halfway line)
     if (res / "pitch.csv").exists():
         pt = pd.read_csv(res / "pitch.csv")
@@ -387,6 +391,6 @@ if __name__ == "__main__":
     nm = dict(zip("AB", a.names.split(","))) if a.names else None
     cl = dict(zip("AB", a.colours.split(","))) if a.colours else None
     H = None
-    if a.k1 and a.k2 and a.end and a.h1_left:
-        H = dict(k1=a.k1 * 60, k2=a.k2 * 60, end=a.end * 60, h1_left=a.h1_left)
+    if None not in (a.k1, a.k2, a.end) and a.h1_left:  # 0 is a valid kick-off time
+        H = dict(k1=a.k1 * 60, k2=a.k2 * 60, end=a.end * 60, h1_left=a.h1_left, restarts=[])
     run(a.results, H, names=nm, colours=cl)
