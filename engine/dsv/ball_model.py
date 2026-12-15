@@ -9,7 +9,7 @@ from . import ball as ballmod
 
 
 class BallModel:
-    def __init__(self, weights, imgsz=1280, conf=0.2, every=2):
+    def __init__(self, weights, imgsz=1280, conf=0.2, every=1):
         from ultralytics import YOLO
         import torch
         self.model = YOLO(str(weights))

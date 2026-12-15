@@ -130,16 +130,46 @@ def _shape(img, players, colours, scale, pad, left_team=None):
                         (255, 255, 255), 1, cv2.LINE_AA)
 
 
-def radar(base, players, ball, colours, scale=4, pad=6, trail=None, shape=False, left_team=None, tilt=None):
+def _territory(img, players, colours, scale, pad, alpha=0.6):
+    """Like the reference radars: the whole pitch coloured by which team is nearest (space control)."""
+    own, share = control(players)
+    if share is None:
+        return
+    shade = img.copy()
+    for k, tm in enumerate(("A", "B")):
+        m = cv2.resize((own == k).astype(np.uint8), (int(L * scale), int(W * scale)), interpolation=cv2.INTER_NEAREST)
+        region = shade[pad:pad + m.shape[0], pad:pad + m.shape[1]]
+        region[m > 0] = _visible(colours.get(tm, (200, 200, 200)))
+    cv2.addWeighted(shade, alpha, img, 1 - alpha, 0, img)
+    for pl in LINES:  # pitch lines back on top
+        pts = (np.array(pl) * scale + pad).astype(np.int32)
+        cv2.polylines(img, [pts.reshape(-1, 1, 2)], False, (245, 245, 245), 1, cv2.LINE_AA)
+
+
+def radar(base, players, ball, colours, scale=4, pad=6, trail=None, shape=False, left_team=None, tilt=None,
+          territory=True):
     """players: list of (x_m, y_m, team[, role]). ball: (x_m, y_m) or None. trail: recent ball positions (m);
     None entries break the line. shape: each team's formation lines (needs left_team: the team defending the
     left goal). tilt: (A %, B %) field tilt, shown at the top."""
     img = base.copy()
-    if shape:
-        _shape(img, players, colours, scale, pad, left_team)
-    if tilt is not None:
-        cv2.putText(img, f"Field tilt  A {tilt[0]:.0f}%  B {tilt[1]:.0f}%", (8, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
-                    (255, 255, 255), 1, cv2.LINE_AA)
+    if territory:
+        _territory(img, players, colours, scale, pad)
+    # `shape` (formation lines, _shape) is kept for later use but no longer drawn: territory + tilt instead
+    if tilt is not None:  # bright bar across the top: share of final-third possession, team colours
+        h_bar, x0, x1 = 26, pad, img.shape[1] - pad
+        split = x0 + int((x1 - x0) * tilt[0] / 100)
+        ca, cb = _visible(colours.get("A", (255, 255, 255))), _visible(colours.get("B", (0, 0, 255)))
+        cv2.rectangle(img, (x0, 2), (split, 2 + h_bar), ca, -1)
+        cv2.rectangle(img, (split, 2), (x1, 2 + h_bar), cb, -1)
+        cv2.rectangle(img, (x0, 2), (x1, 2 + h_bar), (255, 255, 255), 2)
+        for txt, x, col in ((f"A {tilt[0]:.0f}%", x0 + 6, ca), (f"B {tilt[1]:.0f}%", x1 - 70, cb)):
+            dark = sum(col) > 450
+            cv2.putText(img, txt, (x, 2 + h_bar - 7), cv2.FONT_HERSHEY_SIMPLEX, 0.65,
+                        (0, 0, 0) if dark else (255, 255, 255), 2, cv2.LINE_AA)
+        cv2.putText(img, "FIELD TILT", ((x0 + x1) // 2 - 48, 2 + h_bar - 7), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
+                    (255, 255, 255), 3, cv2.LINE_AA)
+        cv2.putText(img, "FIELD TILT", ((x0 + x1) // 2 - 48, 2 + h_bar - 7), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
+                    (30, 30, 30), 1, cv2.LINE_AA)
     if trail is not None and len(trail) > 1:
         tp = np.array([t if t is not None else (np.nan, np.nan) for t in trail], float) * scale + pad
         for i in range(1, len(tp)):
@@ -152,7 +182,8 @@ def radar(base, players, ball, colours, scale=4, pad=6, trail=None, shape=False,
             p = (int(x * scale + pad), int(y * scale + pad))
             cv2.circle(img, p, 5, _visible(colours.get(tm, (170, 170, 170))) if tm in ("A", "B") else (170, 170, 170),
                        -1, cv2.LINE_AA)
-            cv2.circle(img, p, 5, (20, 20, 20), 1, cv2.LINE_AA)
+            cv2.circle(img, p, 5, (255, 255, 255) if sum(_visible(colours.get(tm, (0, 0, 0)))) < 450 else (20, 20, 20),
+                       1, cv2.LINE_AA)
     if ball is not None and np.all(np.isfinite(ball)):
         cv2.circle(img, (int(ball[0] * scale + pad), int(ball[1] * scale + pad)), 3, (255, 255, 255), -1, cv2.LINE_AA)
     return img
