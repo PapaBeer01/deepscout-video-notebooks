@@ -41,34 +41,107 @@ def radar_base(scale=4, pad=6):
     return img
 
 
-def _shape(img, players, colours, scale, pad):
-    """Each team's outfield shape: outline of the players, and its width x depth in metres."""
-    over = img.copy()
+def team_links(pts, max_m=25.0):
+    """Delaunay links between team-mates (the triangles players form to pass), dropping long ones.
+    pts: (n, 2) metres. Returns list of (i, j)."""
+    if len(pts) < 3:
+        return [(0, 1)] if len(pts) == 2 and np.hypot(*(pts[0] - pts[1])) <= max_m else []
+    from scipy.spatial import Delaunay
+    try:
+        tri = Delaunay(pts)
+    except Exception:
+        return []
+    edges = set()
+    for s0, s1, s2 in tri.simplices:
+        for i, j in ((s0, s1), (s1, s2), (s0, s2)):
+            if np.hypot(*(pts[i] - pts[j])) <= max_m:
+                edges.add((min(i, j), max(i, j)))
+    return sorted(edges)
+
+
+def control(players, cell=1.0):
+    """Space control (Voronoi): which team's player is nearest to each part of the pitch.
+    Returns (grid of 0 = A, 1 = B, -1 = nobody, share of A)."""
+    pa = np.array([(x, y) for x, y, t, *_ in players if t == "A" and np.isfinite(x)])
+    pb = np.array([(x, y) for x, y, t, *_ in players if t == "B" and np.isfinite(x)])
+    gy, gx = np.mgrid[cell / 2:W:cell, cell / 2:L:cell]
+    if len(pa) < 3 or len(pb) < 3:
+        return np.full(gx.shape, -1), None
+    g = np.c_[gx.ravel(), gy.ravel()]
+    da = np.min(np.hypot(g[:, None, 0] - pa[None, :, 0], g[:, None, 1] - pa[None, :, 1]), axis=1)
+    db = np.min(np.hypot(g[:, None, 0] - pb[None, :, 0], g[:, None, 1] - pb[None, :, 1]), axis=1)
+    own = (db < da).astype(int).reshape(gx.shape)
+    return own, float((own == 0).mean())
+
+
+def _visible(col):
+    """A colour that stands out on the green radar. Light kits (white) stay as they are; darker kits keep
+    their hue but are made bright and saturated; a greyish dark kit (navy in shade) becomes strong blue."""
+    h, sat, v = (int(x) for x in cv2.cvtColor(np.uint8([[col]]), cv2.COLOR_BGR2HSV)[0, 0])
+    if v >= 190 and sat < 60:
+        return tuple(int(c) for c in col)
+    if sat < 70:
+        return (255, 140, 0)
+    return tuple(int(c) for c in cv2.cvtColor(np.uint8([[[h, max(sat, 170), 255]]]), cv2.COLOR_HSV2BGR)[0, 0])
+
+
+def unit_lines(xs, n_lines=3):
+    """Split outfield players into lines by depth (defence, midfield, attack): the contiguous split of the
+    sorted depths with the smallest spread inside each line. Returns index groups, deepest first."""
+    order = np.argsort(xs)
+    v = np.asarray(xs, float)[order]
+    n = len(v)
+    k = min(n_lines, max(1, n // 2))
+    if k == 1:
+        return [list(order)]
+    best, cut = None, None
+    cuts = [(i, j) for i in range(1, n) for j in range(i + 1, n)] if k == 3 else [(i,) for i in range(1, n)]
+    for c in cuts:
+        parts = np.split(v, list(c))
+        cost = sum(((p - p.mean()) ** 2).sum() for p in parts)
+        if best is None or cost < best:
+            best, cut = cost, c
+    return [list(g) for g in np.split(order, list(cut))]
+
+
+def _shape(img, players, colours, scale, pad, left_team=None):
+    """Each team's formation lines: the back line joined firmly, midfield and attack faintly."""
     for k, tm in enumerate(("A", "B")):
         pts = np.array([(x, y) for x, y, t, *r in players if t == tm and (not r or r[0] != "goalkeeper")
                         and np.isfinite(x) and np.isfinite(y)])
-        if len(pts) < 4:
+        if len(pts) < 3:
             continue
-        hull = cv2.convexHull((pts * scale + pad).astype(np.int32))
-        col = colours.get(tm, (200, 200, 200))
-        if sum(col) < 300:  # dark kits (navy) would vanish on the grass: lighten the outline
-            col = tuple(int(min(255, c + 90)) for c in col)
-        cv2.fillPoly(over, [hull], col)
-        cv2.polylines(img, [hull], True, col, 2, cv2.LINE_AA)
-        w, d = np.ptp(pts[:, 1]), np.ptp(pts[:, 0])
-        cv2.putText(img, f"{tm} {w:.0f}x{d:.0f}m", (8 + k * 110, img.shape[0] - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.45,
-                    (255, 255, 255), 1, cv2.LINE_AA)
-    cv2.addWeighted(over, 0.22, img, 0.78, 0, img)
+        col = _visible(colours.get(tm, (200, 200, 200)))
+        depth = pts[:, 0] if tm == left_team else (L - pts[:, 0]) if left_team else pts[:, 0]
+        groups = unit_lines(depth)
+        back, rest = img.copy(), img.copy()
+        for gi, g in enumerate(groups):
+            g = sorted(g, key=lambda i: pts[i, 1])  # across the pitch, touchline to touchline
+            for i, j in zip(g, g[1:]):
+                p, q = pts[i] * scale + pad, pts[j] * scale + pad
+                cv2.line(back if gi == 0 else rest, (int(p[0]), int(p[1])), (int(q[0]), int(q[1])), col,
+                         2 if gi == 0 else 1, cv2.LINE_AA)
+        # faint, so the dots and the field tilt stay readable: back line a little stronger than the rest
+        cv2.addWeighted(back, 0.6, img, 0.4, 0, img)
+        cv2.addWeighted(rest, 0.4, img, 0.6, 0, img)
+        if len(pts) >= 4:
+            w, d = np.ptp(pts[:, 1]), np.ptp(pts[:, 0])
+            cv2.putText(img, f"{tm} {w:.0f}x{d:.0f}m", (8 + k * 110, img.shape[0] - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.45,
+                        (255, 255, 255), 1, cv2.LINE_AA)
 
 
-def radar(base, players, ball, colours, scale=4, pad=6, trail=None, shape=False):
-    """players: list of (x_m, y_m, team[, role]). ball: (x_m, y_m) or None. trail: recent ball positions (m).
-    shape: draw each team's outfield outline (their tactical shape)."""
+def radar(base, players, ball, colours, scale=4, pad=6, trail=None, shape=False, left_team=None, tilt=None):
+    """players: list of (x_m, y_m, team[, role]). ball: (x_m, y_m) or None. trail: recent ball positions (m);
+    None entries break the line. shape: each team's formation lines (needs left_team: the team defending the
+    left goal). tilt: (A %, B %) field tilt, shown at the top."""
     img = base.copy()
     if shape:
-        _shape(img, players, colours, scale, pad)
+        _shape(img, players, colours, scale, pad, left_team)
+    if tilt is not None:
+        cv2.putText(img, f"Field tilt  A {tilt[0]:.0f}%  B {tilt[1]:.0f}%", (8, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
+                    (255, 255, 255), 1, cv2.LINE_AA)
     if trail is not None and len(trail) > 1:
-        tp = np.array(trail, float) * scale + pad
+        tp = np.array([t if t is not None else (np.nan, np.nan) for t in trail], float) * scale + pad
         for i in range(1, len(tp)):
             if np.all(np.isfinite(tp[i - 1:i + 1])):
                 a = i / len(tp)
@@ -77,7 +150,8 @@ def radar(base, players, ball, colours, scale=4, pad=6, trail=None, shape=False)
     for x, y, tm, *_ in players:
         if np.isfinite(x) and np.isfinite(y):
             p = (int(x * scale + pad), int(y * scale + pad))
-            cv2.circle(img, p, 5, colours.get(tm, (170, 170, 170)), -1, cv2.LINE_AA)
+            cv2.circle(img, p, 5, _visible(colours.get(tm, (170, 170, 170))) if tm in ("A", "B") else (170, 170, 170),
+                       -1, cv2.LINE_AA)
             cv2.circle(img, p, 5, (20, 20, 20), 1, cv2.LINE_AA)
     if ball is not None and np.all(np.isfinite(ball)):
         cv2.circle(img, (int(ball[0] * scale + pad), int(ball[1] * scale + pad)), 3, (255, 255, 255), -1, cv2.LINE_AA)

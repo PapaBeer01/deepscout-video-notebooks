@@ -130,6 +130,18 @@ def run(video, S, teams, colours, path, out, cfg, log=print):
         if len(ra) >= 2 and len(rb) >= 2:
             vote["left"] += -1 if max(ra) > max(rb) else 1
     left_team = "A" if vote["left"] >= 0 else "B"
+    # which team defends the left goal, minute by minute (ends swap at half-time): +/- votes per minute,
+    # smoothed over 7 minutes, falling back to the whole-video answer
+    per_min = defaultdict(int)
+    for f, d in by_frame.items():
+        la, lb = [x for x in d["A"] if x < L / 2], [x for x in d["B"] if x < L / 2]
+        if len(la) >= 2 and len(lb) >= 2:
+            per_min[int(f / fps // 60)] += 1 if min(la) < min(lb) else -1
+    left_at = {}
+    if per_min:
+        for m in range(max(per_min) + 1):
+            v = sum(per_min.get(m + k, 0) for k in range(-3, 4))
+            left_at[m] = "A" if v > 0 else "B" if v < 0 else left_team
     right_team = "B" if left_team == "A" else "A"
     # who is nearest each goal line, frame by frame (any team, on the pitch)
     everyone = defaultdict(list)  # frame -> [(tid, x)]
@@ -315,7 +327,33 @@ def run(video, S, teams, colours, path, out, cfg, log=print):
         for tid, p in sorted(pos.items()):
             w.writerow([tid, team.get(tid, "other"), role.get(tid, "player"), len(p), p[0][1], p[-1][1],
                         round(dist.get(tid, 0.0), 1), "", ""])
-    return dict(Hs=Hs, team=team, role=role, at=at, ballm=ballm, poss={r[0]: r for r in poss}, share=(cnt["A"], cnt["B"]))
+    return dict(Hs=Hs, team=team, role=role, at=at, ballm=ballm, poss={r[0]: r for r in poss}, share=(cnt["A"], cnt["B"]),
+                left_team=left_team, left_at=left_at)
+
+
+def _poss_box(img, nA, nB, colours, dt):
+    """TV-style box: each team's time on the ball (mm:ss) and possession % bar."""
+    x0, y0, w, h = 16, 16, 300, 86
+    roi = img[y0:y0 + h, x0:x0 + w]
+    roi[:] = cv2.addWeighted(roi, 0.3, np.full_like(roi, 245), 0.7, 0)
+    tot = max(1, nA + nB)
+    put = lambda t, p, s=0.55, c=(30, 30, 30), th=1: cv2.putText(img, t, p, cv2.FONT_HERSHEY_SIMPLEX, s, c, th, cv2.LINE_AA)
+    put("Ball possession", (x0 + 10, y0 + 22), 0.6, (20, 20, 20), 2)
+    for k, (tm, n) in enumerate((("A", nA), ("B", nB))):
+        col = colours.get(tm, (200, 200, 200))
+        cx = x0 + 10 + k * 145
+        cv2.rectangle(img, (cx, y0 + 32), (cx + 26, y0 + 50), col, -1)
+        cv2.rectangle(img, (cx, y0 + 32), (cx + 26, y0 + 50), (40, 40, 40), 1)
+        secs = int(n * dt)
+        put(f"{tm}  {secs // 60:02d}:{secs % 60:02d}", (cx + 32, y0 + 47))
+    bx, by, bw = x0 + 10, y0 + 60, w - 20
+    cv2.rectangle(img, (bx, by), (bx + bw, by + 16), colours.get("B", (255, 255, 255)), -1)
+    cv2.rectangle(img, (bx, by), (bx + int(bw * nA / tot), by + 16), colours.get("A", (0, 0, 0)), -1)
+    cv2.rectangle(img, (bx, by), (bx + bw, by + 16), (40, 40, 40), 1)
+    put(f"{100 * nA / tot:.0f}%", (bx + 4, by + 13), 0.45, (255, 255, 255), 2)
+    put(f"{100 * nB / tot:.0f}%", (bx + bw - 40, by + 13), 0.45, (255, 255, 255), 2)
+    put(f"{100 * nA / tot:.0f}%", (bx + 4, by + 13), 0.45, (0, 0, 0), 1)
+    put(f"{100 * nB / tot:.0f}%", (bx + bw - 40, by + 13), 0.45, (0, 0, 0), 1)
 
 
 def render(video, S, R, colours, path, out, log=print, max_w=1280):
@@ -342,6 +380,7 @@ def render(video, S, R, colours, path, out, log=print, max_w=1280):
     sc = min(1.0, max_w / Wd)
     vw = cv2.VideoWriter(str(out / "check_video.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), fps / bstep, (int(Wd * sc), int(Hd * sc)))
     nA = nB = 0
+    f3 = {"A": 0, "B": 0}
     from collections import deque
     trail, trail_frames = deque(), int(3.0 * fps)  # last 3 s of the ball
     fi = f0
@@ -373,40 +412,39 @@ def render(video, S, R, colours, path, out, log=print, max_w=1280):
             cv2.putText(img, lab, (cx - 14, int(y2) + 16), cv2.FONT_HERSHEY_SIMPLEX, 0.45, col, 1, cv2.LINE_AA)
         b = ballpx.get(fi)
         bm = R["ballm"].get(fi)
-        if bm:
+        # ball trail: only real sightings, and a break wherever the ball would have to jump (a wrong
+        # detection) or was lost for a while: no made-up passes across the pitch
+        if bm and len(bm) > 2 and bm[2] == "seen":
+            if trail and trail[-1] is not None:
+                pf, px, py = trail[-1]
+                gapf = (fi - pf) / bstep
+                if gapf > 4 or np.hypot(bm[0] - px, bm[1] - py) > 3.5 * gapf:  # > ~45 m/s or 0.3 s lost
+                    trail.append(None)
             trail.append((fi, bm[0], bm[1]))
-        while trail and fi - trail[0][0] > trail_frames:
+        while trail and (trail[0] is None or fi - trail[0][0] > trail_frames):
             trail.popleft()
-        if fi in R["Hs"] and len(trail) > 1:  # where the ball has been, drawn on the grass
-            pts = pitch.to_image(R["Hs"][fi][0], [(x, y) for _, x, y in trail])
-            pts = pts[np.all(np.isfinite(pts), axis=1)]
-            for i in range(1, len(pts)):
-                a = i / len(pts)
-                cv2.line(img, tuple(int(v) for v in pts[i - 1]), tuple(int(v) for v in pts[i]),
-                         (int(80 + 175 * a), 255, 255), max(1, int(3 * a)), cv2.LINE_AA)
         if b:
             cv2.drawMarker(img, (int(b[0]), int(b[1]) - 12), (0, 255, 0), cv2.MARKER_TRIANGLE_DOWN, 12, 2, cv2.LINE_AA)
         # radar
         pl = [(x, y, team.get(tid, "other"), role.get(tid, "player")) for tid, x, y, _ in R["at"].get(fi, [])
               if role.get(tid) != "off_pitch"]
-        rd = radar(base, pl, bm[:2] if bm else None, colours, trail=[(x, y) for _, x, y in trail], shape=True)
+        lt = R.get("left_at", {}).get(int(fi / fps // 60), R.get("left_team", "A"))
+        if pr and pr[4] in ("A", "B") and bm:  # field tilt: share of possession in the opponents' final third
+            att_right = (pr[4] == lt)  # the team defending the left goal attacks to the right
+            if (bm[0] > 2 * L / 3) if att_right else (bm[0] < L / 3):
+                f3[pr[4]] += 1
+        ft = max(1, f3["A"] + f3["B"])
+        rd = radar(base, pl, bm[:2] if bm else None, colours,
+                   trail=[None if it is None else (it[1], it[2]) for it in trail], shape=True, left_team=lt,
+                   tilt=(100 * f3["A"] / ft, 100 * f3["B"] / ft))
         if fi not in R["Hs"]:
             cv2.putText(rd, "no pitch view", (10, rd.shape[0] // 2), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1)
-        rs = min(1.0, (Wd * 0.26) / rd.shape[1])
+        rs = min(1.0, (Wd * 0.34) / rd.shape[1])
         rd = cv2.resize(rd, None, fx=rs, fy=rs, interpolation=cv2.INTER_AREA)
         y0, x0 = 12, Wd - rd.shape[1] - 12
-        img[y0:y0 + rd.shape[0], x0:x0 + rd.shape[1]] = cv2.addWeighted(img[y0:y0 + rd.shape[0], x0:x0 + rd.shape[1]], 0.25, rd, 0.75, 0)
-        # possession bar
-        tot = max(1, nA + nB)
-        bw = int(Wd * 0.25)
-        bx, by = 20, 20
-        cv2.rectangle(img, (bx, by), (bx + bw, by + 22), colours.get("B", (255, 255, 255)), -1)
-        cv2.rectangle(img, (bx, by), (bx + int(bw * nA / tot), by + 22), colours.get("A", (0, 0, 0)), -1)
-        cv2.rectangle(img, (bx, by), (bx + bw, by + 22), (0, 0, 0), 1)
-        cv2.putText(img, f"possession A {100 * nA / tot:.0f}%  B {100 * nB / tot:.0f}%", (bx, by + 44),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 0), 4, cv2.LINE_AA)
-        cv2.putText(img, f"possession A {100 * nA / tot:.0f}%  B {100 * nB / tot:.0f}%", (bx, by + 44),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 1, cv2.LINE_AA)
+        img[y0:y0 + rd.shape[0], x0:x0 + rd.shape[1]] = cv2.addWeighted(img[y0:y0 + rd.shape[0], x0:x0 + rd.shape[1]], 0.1, rd, 0.9, 0)
+        # possession box: time on the ball per team and share
+        _poss_box(img, nA, nB, colours, bstep / fps)
         if sc < 1:
             img = cv2.resize(img, (int(Wd * sc), int(Hd * sc)), interpolation=cv2.INTER_AREA)
         vw.write(img)
