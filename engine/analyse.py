@@ -45,6 +45,7 @@ def main():
     ap.add_argument("--pitch-track", default=None,
                     help="Stage 2 by following the camera and snapping to the pitch lines, from seed points (JSON)")
     ap.add_argument("--pitch-every", type=float, default=2.0, help="seconds between pitch model runs")
+    ap.add_argument("--ball-model", default=None, help="dedicated ball detector weights (.pt): stronger ball finding")
     ap.add_argument("--det-fps", type=float, default=None)
     ap.add_argument("--imgsz", type=int, default=None)
     ap.add_argument("--tiles", type=int, default=None)
@@ -65,6 +66,9 @@ def main():
         shutil.rmtree(out)
     out.mkdir(parents=True, exist_ok=True)
     print(f"{video.name}: mode={cfg.mode} det_fps={cfg.det_fps} ball_fps={cfg.ball_fps} imgsz={cfg.imgsz} tiles={cfg.tiles}")
+    if a.ball_model:
+        from dsv import ball_model
+        ball_model.install(a.ball_model)
     S = pass1(video, out, cfg, a.start, a.end)
     teams, colours, path = pass2(S, out, cfg)
     if a.pitch_model or a.pitch_points or a.pitch_yolo or a.pitch_track:

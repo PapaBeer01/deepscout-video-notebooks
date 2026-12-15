@@ -41,10 +41,40 @@ def radar_base(scale=4, pad=6):
     return img
 
 
-def radar(base, players, ball, colours, scale=4, pad=6):
-    """players: list of (x_m, y_m, team). ball: (x_m, y_m) or None."""
+def _shape(img, players, colours, scale, pad):
+    """Each team's outfield shape: outline of the players, and its width x depth in metres."""
+    over = img.copy()
+    for k, tm in enumerate(("A", "B")):
+        pts = np.array([(x, y) for x, y, t, *r in players if t == tm and (not r or r[0] != "goalkeeper")
+                        and np.isfinite(x) and np.isfinite(y)])
+        if len(pts) < 4:
+            continue
+        hull = cv2.convexHull((pts * scale + pad).astype(np.int32))
+        col = colours.get(tm, (200, 200, 200))
+        if sum(col) < 300:  # dark kits (navy) would vanish on the grass: lighten the outline
+            col = tuple(int(min(255, c + 90)) for c in col)
+        cv2.fillPoly(over, [hull], col)
+        cv2.polylines(img, [hull], True, col, 2, cv2.LINE_AA)
+        w, d = np.ptp(pts[:, 1]), np.ptp(pts[:, 0])
+        cv2.putText(img, f"{tm} {w:.0f}x{d:.0f}m", (8 + k * 110, img.shape[0] - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.45,
+                    (255, 255, 255), 1, cv2.LINE_AA)
+    cv2.addWeighted(over, 0.22, img, 0.78, 0, img)
+
+
+def radar(base, players, ball, colours, scale=4, pad=6, trail=None, shape=False):
+    """players: list of (x_m, y_m, team[, role]). ball: (x_m, y_m) or None. trail: recent ball positions (m).
+    shape: draw each team's outfield outline (their tactical shape)."""
     img = base.copy()
-    for x, y, tm in players:
+    if shape:
+        _shape(img, players, colours, scale, pad)
+    if trail is not None and len(trail) > 1:
+        tp = np.array(trail, float) * scale + pad
+        for i in range(1, len(tp)):
+            if np.all(np.isfinite(tp[i - 1:i + 1])):
+                a = i / len(tp)
+                cv2.line(img, tuple(int(v) for v in tp[i - 1]), tuple(int(v) for v in tp[i]),
+                         (int(80 + 175 * a), 255, 255), 1, cv2.LINE_AA)
+    for x, y, tm, *_ in players:
         if np.isfinite(x) and np.isfinite(y):
             p = (int(x * scale + pad), int(y * scale + pad))
             cv2.circle(img, p, 5, colours.get(tm, (170, 170, 170)), -1, cv2.LINE_AA)

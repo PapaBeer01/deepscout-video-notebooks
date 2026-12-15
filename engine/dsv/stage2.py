@@ -18,6 +18,7 @@ MAX_SPEED = 10.0          # m/s (36 km/h); faster than any player = tracking noi
 POSS_DIST = 1.6           # m; ball this close to a player's feet = he can play it
 POSS_CONFIRM = 2          # analysed frames in a row before possession changes hands
 POSS_RELEASE_S = 1.0      # no one near the ball this long = ball loose / in flight
+POSS_TEAM_S = 0.8         # the other team must keep the ball this long before team possession switches
 
 
 def _boxes_lookup(S):
@@ -243,6 +244,7 @@ def run(video, S, teams, colours, path, out, cfg, log=print):
     # ---- possession ----
     poss = []
     holder, cand, cand_n, last_near_t, team_poss = None, None, 0, -1e9, None
+    team_cand, team_cand_t = None, None
     for bf in S["ballframes"]:
         f, t = bf["f"], bf["t"]
         b = ballm.get(f)
@@ -269,8 +271,14 @@ def run(video, S, teams, colours, path, out, cfg, log=print):
                 holder, cand, cand_n = cand, None, 0
         elif t - last_near_t > POSS_RELEASE_S:
             holder = None
-        if holder is not None:
-            team_poss = team.get(holder)
+        if holder is not None:  # sticky team possession: a touch or a run past the ball does not flip it
+            ht = team.get(holder)
+            if team_poss is None or ht == team_poss:
+                team_poss, team_cand = ht, None
+            elif team_cand != ht:
+                team_cand, team_cand_t = ht, t
+            elif t - team_cand_t >= POSS_TEAM_S:
+                team_poss, team_cand = ht, None
         poss.append((f, round(t, 3), holder or "", team.get(holder, "") if holder else "", team_poss or "",
                      "" if b is None else round(b[0], 2), "" if b is None else round(b[1], 2),
                      "" if d_near is None else round(float(d_near), 2)))
@@ -334,6 +342,8 @@ def render(video, S, R, colours, path, out, log=print, max_w=1280):
     sc = min(1.0, max_w / Wd)
     vw = cv2.VideoWriter(str(out / "check_video.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), fps / bstep, (int(Wd * sc), int(Hd * sc)))
     nA = nB = 0
+    from collections import deque
+    trail, trail_frames = deque(), int(3.0 * fps)  # last 3 s of the ball
     fi = f0
     while fi < f1:
         if not cap.grab():
@@ -362,12 +372,24 @@ def render(video, S, R, colours, path, out, log=print, max_w=1280):
             cv2.putText(img, lab, (cx - 14, int(y2) + 16), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 3, cv2.LINE_AA)
             cv2.putText(img, lab, (cx - 14, int(y2) + 16), cv2.FONT_HERSHEY_SIMPLEX, 0.45, col, 1, cv2.LINE_AA)
         b = ballpx.get(fi)
+        bm = R["ballm"].get(fi)
+        if bm:
+            trail.append((fi, bm[0], bm[1]))
+        while trail and fi - trail[0][0] > trail_frames:
+            trail.popleft()
+        if fi in R["Hs"] and len(trail) > 1:  # where the ball has been, drawn on the grass
+            pts = pitch.to_image(R["Hs"][fi][0], [(x, y) for _, x, y in trail])
+            pts = pts[np.all(np.isfinite(pts), axis=1)]
+            for i in range(1, len(pts)):
+                a = i / len(pts)
+                cv2.line(img, tuple(int(v) for v in pts[i - 1]), tuple(int(v) for v in pts[i]),
+                         (int(80 + 175 * a), 255, 255), max(1, int(3 * a)), cv2.LINE_AA)
         if b:
             cv2.drawMarker(img, (int(b[0]), int(b[1]) - 12), (0, 255, 0), cv2.MARKER_TRIANGLE_DOWN, 12, 2, cv2.LINE_AA)
         # radar
-        pl = [(x, y, team.get(tid, "other")) for tid, x, y, _ in R["at"].get(fi, []) if role.get(tid) != "off_pitch"]
-        bm = R["ballm"].get(fi)
-        rd = radar(base, pl, bm[:2] if bm else None, colours)
+        pl = [(x, y, team.get(tid, "other"), role.get(tid, "player")) for tid, x, y, _ in R["at"].get(fi, [])
+              if role.get(tid) != "off_pitch"]
+        rd = radar(base, pl, bm[:2] if bm else None, colours, trail=[(x, y) for _, x, y in trail], shape=True)
         if fi not in R["Hs"]:
             cv2.putText(rd, "no pitch view", (10, rd.shape[0] // 2), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1)
         rs = min(1.0, (Wd * 0.26) / rd.shape[1])
