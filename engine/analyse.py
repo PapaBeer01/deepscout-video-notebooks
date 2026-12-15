@@ -75,6 +75,11 @@ def main():
         cfg.extra.update(pitch_model=a.pitch_model, pitch_points=a.pitch_points, pitch_yolo=a.pitch_yolo, pitch_track=a.pitch_track,
                          pitch_every_s=a.pitch_every)
         R = stage2.run(video, S, teams, colours, path, out, cfg)
+        try:  # distance, speed zones, sprints, top speed
+            from dsv import physical
+            physical.run(out)
+        except Exception as e:
+            print(f"physical stats skipped: {e}")
         if (S["range"][1] - S["range"][0]) / S["fps"] > 30 * 60:  # full matches: halves, tilt, report
             try:
                 from dsv import stage3
