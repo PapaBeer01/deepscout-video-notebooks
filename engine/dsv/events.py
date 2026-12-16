@@ -10,7 +10,9 @@ Each event carries a confidence (how much of the ball path was really seen) so t
 can show only the doubtful ones.
 
     python -m dsv.events RESULTS_FOLDER
-Writes events.csv and player_events.csv (counts per track).
+Writes events.csv and player_events.csv (counts per track), and candidates.csv: every pair of spells
+the rules looked at, with its measurements and what the rules decided ("rule"). The tagger's verdicts on
+these candidates are what the event judge (models/event_judge.json, made by learn.py) learns from.
 """
 import argparse
 import json
@@ -18,6 +20,8 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+
+from dsv import judge as _judge
 
 L, W = 105.0, 68.0
 GOAL_Y = (W / 2 - 3.66, W / 2 + 3.66)
@@ -104,6 +108,41 @@ def _seen_frac(ps_seen, i0, i1):
     return float(s.mean()) if len(s) else 0.0
 
 
+def _features(cid, a, b, half, right, conf, t, bx, by, life):
+    """What the judge sees about one pair of spells (a then b). Positions are turned so the
+    team on the ball in spell a always attacks to the right (x = 105 is the goal they attack)."""
+    def fl(x):
+        return float(x) if x is not None and np.isfinite(x) else np.nan
+    flip = (lambda x: x) if right else (lambda x: L - x)
+    ax, ay, bx0, by0 = fl(a["x1"]), fl(a["y1"]), fl(b["x0"]), fl(b["y0"])
+    seg = slice(a["i1"], b["i0"] + 1)
+    sx, sy, st = bx[seg], by[seg], t[seg]
+    ok = np.isfinite(sx) & np.isfinite(sy)
+    vmax = travel = np.nan
+    if ok.sum() >= 2:
+        dx, dy, dt = np.diff(sx[ok]), np.diff(sy[ok]), np.maximum(np.diff(st[ok]), 1e-3)
+        sp = np.hypot(dx, dy) / dt
+        vmax, travel = float(np.nanmax(sp)) if len(sp) else np.nan, float(np.nansum(np.hypot(dx, dy)))
+    la, lb = life.get(a["track"]), life.get(b["track"])
+    d = float(np.hypot(bx0 - ax, by0 - ay)) if np.isfinite(ax) and np.isfinite(bx0) else np.nan
+    return dict(cid=cid, t=round(float(a["t1"]), 2), half=half, team=a["team"], track=int(a["track"]),
+                to_team=b["team"], to_track=int(b["track"]), t_b=round(float(b["t0"]), 2),
+                same=int(a["team"] == b["team"]), same_track=int(a["track"] == b["track"]),
+                gap=round(float(b["t0"] - a["t1"]), 2), dur_a=round(float(a["t1"] - a["t0"]), 2),
+                dur_b=round(float(b["t1"] - b["t0"]), 2), dist=round(d, 2) if np.isfinite(d) else np.nan,
+                seen=conf, ball_vmax=round(vmax, 2) if np.isfinite(vmax) else np.nan,
+                ball_travel=round(travel, 2) if np.isfinite(travel) else np.nan,
+                ax=round(flip(ax), 1) if np.isfinite(ax) else np.nan, ay=round(ay, 1) if np.isfinite(ay) else np.nan,
+                bx=round(flip(bx0), 1) if np.isfinite(bx0) else np.nan, by=round(by0, 1) if np.isfinite(by0) else np.nan,
+                goal_d_a=round(_goal_dist(ax, ay, right), 1) if np.isfinite(ax) else np.nan,
+                goal_d_b=round(_goal_dist(bx0, by0, right), 1) if np.isfinite(bx0) else np.nan,
+                a_on_line=int(np.isfinite(ay) and min(abs(ay), abs(ay - W)) <= 1.5),
+                new_track=int(bool(la and lb and abs(lb[0] - la[1]) < 1.5)),
+                shot_rule=0, rule="",
+                # raw positions (not features): used if the judge adds an event the rules missed
+                rx0=fl(a["x1"]), ry0=fl(a["y1"]), rx1=fl(b["x0"]), ry1=fl(b["y0"]))
+
+
 def detect(res, log=print):
     res = Path(res)
     ps = pd.read_csv(res / "possession.csv")
@@ -129,6 +168,7 @@ def detect(res, log=print):
     sp = sp[[not any(a <= t0 <= b for a, b in dead) for t0 in sp.t0]].reset_index(drop=True)
     t, bx, by = ps.time_s.values, ps.ball_x_m.values, ps.ball_y_m.values
     ev = []
+    cands = []
     for a, b in zip(sp.to_dict("records"), sp.iloc[1:].to_dict("records")):
         half = 1 if a["t1"] < H["k2"] else 2
         if a["t1"] < H["k1"] or a["t1"] > H.get("end", 1e9) or H.get("h1_end", H["k2"]) <= a["t1"] < H["k2"]:
@@ -136,6 +176,8 @@ def detect(res, log=print):
         right = _attack_right(a["team"], half, H)
         gap = b["t0"] - a["t1"]
         conf = round(_seen_frac(seen, a["i1"], b["i0"]), 2)
+        f = _features(len(cands), a, b, half, right, conf, t, bx, by, life)
+        cands.append(f)
         # --- shot: between the two spells the ball reaches the goal mouth the holder attacks, fast ---
         gx = L if right else 0.0
         seg = slice(a["i1"], min(b["i0"], a["i1"] + 60) + 1)
@@ -154,38 +196,47 @@ def detect(res, log=print):
                 if (d > 6 and d / dt > 8 and _goal_dist(a["x1"], a["y1"], right) < 30
                         and not on_byline and not outside):
                     shot = True
+        f["shot_rule"] = int(shot)
         if shot:
+            f["rule"] = "shot"
             goal = any(0 < r - a["t1"] < 150 for r in restarts) and not any(
                 e["type"] == "shot" and e["outcome"] == "goal" and any(0 < r - e["t"] < 150 for r in restarts) for e in ev)
             ev.append(dict(t=round(a["t1"], 2), half=half, type="shot", team=a["team"], track=a["track"],
                            to_track=None, x0=a["x1"], y0=a["y1"], x1=gx, y1=W / 2,
                            outcome="goal" if goal else ("saved/blocked" if b["team"] != a["team"] else "off target/recovered"),
                            progressive=False, into_box=False, dist_to_goal=round(_goal_dist(a["x1"], a["y1"], right), 1),
-                           conf=conf))
+                           conf=conf, cid=f["cid"]))
             if b["team"] != a["team"] and gap < 4:
                 ev.append(dict(t=round(b["t0"], 2), half=half, type="save/block", team=b["team"], track=b["track"],
                                to_track=None, x0=b["x0"], y0=b["y0"], x1=b["x0"], y1=b["y0"], outcome="",
-                               progressive=False, into_box=False, dist_to_goal=None, conf=conf))
+                               progressive=False, into_box=False, dist_to_goal=None, conf=conf, cid=f["cid"]))
             continue
         if gap > 5 or not (np.isfinite(a["x1"]) and np.isfinite(b["x0"])):
+            f["rule"] = "x:lost"
             continue  # ball lost from view or out of play: no event
         d = float(np.hypot(b["x0"] - a["x1"], b["y0"] - a["y1"]))
         same = a["team"] == b["team"]
         if not same and d >= 3 and (b["t1"] - b["t0"] < DUEL_KEEP or d < 5):
+            f["rule"] = "x:brief_touch"
             continue  # a touch by an opponent who did not keep it: not a clear turnover
         if same and a["track"] == b["track"]:
+            f["rule"] = "x:same_track"
             continue
         if same and d < 3 and gap < 0.8:
+            f["rule"] = "x:tiny_layoff"
             continue  # the same player picked up by a new track, or a tiny lay-off: not counted
         la, lb = life.get(a["track"]), life.get(b["track"])
         if same and la and lb and abs(lb[0] - la[1]) < 1.5 and d < 8 and lb[0] >= la[1] - 0.5:
+            f["rule"] = "x:new_track"
             continue  # the tracker lost the player and started a new track on him
         if not same and d < 3:
             if b["t1"] - b["t0"] < DUEL_KEEP or a["t1"] - a["t0"] < 0.8 or gap > 0.6:
+                f["rule"] = "x:fifty_fifty"
                 continue  # a 50-50 that nobody really won
             ev.append(dict(t=round(b["t0"], 2), half=half, type="tackle/duel won", team=b["team"], track=b["track"],
                            to_track=a["track"], x0=b["x0"], y0=b["y0"], x1=b["x0"], y1=b["y0"], outcome="won",
-                           progressive=False, into_box=False, dist_to_goal=None, conf=conf))
+                           progressive=False, into_box=False, dist_to_goal=None, conf=conf, cid=f["cid"]))
+            f["rule"] = "duel"
             continue
         d0, d1 = _goal_dist(a["x1"], a["y1"], right), _goal_dist(b["x0"], b["y0"], right)
         own40 = (a["x1"] < 0.4 * L) if right else (a["x1"] > 0.6 * L)
@@ -196,15 +247,21 @@ def detect(res, log=print):
         if (min(abs(a["y1"]), abs(a["y1"] - W)) <= 1.5 or a["y1"] < 0 or a["y1"] > W) and not throw:
             # a ball parked outside the touchline (spare ball, ball boy) is not a pass
             if a["y0"] < -1.5 or a["y0"] > W + 1.5:
+                f["rule"] = "x:parked_ball"
                 continue
+        f["rule"] = "pass"
         ev.append(dict(t=round(a["t1"], 2), half=half, type="throw-in" if throw else ("corner" if corner else "pass"), team=a["team"], track=a["track"], to_track=b["track"],
                        x0=a["x1"], y0=a["y1"], x1=b["x0"], y1=b["y0"], outcome="complete" if same else "intercepted",
                        progressive=bool(prog), into_box=bool(same and _in_box(b["x0"], b["y0"], right)),
-                       dist_to_goal=round(d0, 1), conf=conf))
+                       dist_to_goal=round(d0, 1), conf=conf, cid=f["cid"]))
         if not same:
             ev.append(dict(t=round(b["t0"], 2), half=half, type="interception" if gap < 1.2 else "recovery", team=b["team"], track=b["track"],
                            to_track=a["track"], x0=b["x0"], y0=b["y0"], x1=b["x0"], y1=b["y0"], outcome="",
-                           progressive=False, into_box=False, dist_to_goal=None, conf=conf))
+                           progressive=False, into_box=False, dist_to_goal=None, conf=conf, cid=f["cid"]))
+    # the learned judge (if trained) can veto a rule's event or add one the rules missed
+    cdf = pd.DataFrame(cands)
+    ev = _judge.apply(ev, cdf, log=log)
+    cdf.to_csv(res / "candidates.csv", index=False)
     # carries: a spell in which the holder moves the ball 10 m+ towards goal (progressive carry)
     for a in sp.to_dict("records"):
         if not (np.isfinite(a["x0"]) and np.isfinite(a["x1"])) or a["t1"] - a["t0"] < 0.8:
@@ -218,7 +275,7 @@ def detect(res, log=print):
             ev.append(dict(t=round(a["t0"], 2), half=half, type="progressive carry", team=a["team"], track=a["track"],
                            to_track=None, x0=a["x0"], y0=a["y0"], x1=a["x1"], y1=a["y1"], outcome="",
                            progressive=True, into_box=bool(_in_box(a["x1"], a["y1"], right)),
-                           dist_to_goal=None, conf=round(_seen_frac(seen, a["i0"], a["i1"]), 2)))
+                           dist_to_goal=None, conf=round(_seen_frac(seen, a["i0"], a["i1"]), 2), cid=-1))
     e = pd.DataFrame(ev).sort_values("t").reset_index(drop=True)
     e.loc[e.outcome == "goal", "outcome"] = "saved/blocked"
     gpath = res / "goals.csv"
@@ -247,7 +304,7 @@ def detect(res, log=print):
                                                  track=int(a.track), to_track=None, x0=a.x1, y0=a.y1,
                                                  x1=L if right else 0.0, y1=W / 2, outcome="goal", progressive=False,
                                                  into_box=False, dist_to_goal=round(_goal_dist(a.x1, a.y1, right), 1),
-                                                 conf=0.5)])]).sort_values("t").reset_index(drop=True)
+                                                 conf=0.5, cid=-1)])]).sort_values("t").reset_index(drop=True)
     # shot assists / assists: the completed pass that led straight to a shot by the receiver
     e["key_pass"] = False
     e["assist"] = False
