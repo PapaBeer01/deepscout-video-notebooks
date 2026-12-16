@@ -5,8 +5,19 @@ import numpy as np
 from sklearn.cluster import KMeans
 
 
-def shirt_feature(frame, box, cfg):
-    """Median Lab colour of the shirt area with grass pixels removed. None if too little is visible."""
+def pitch_ref(frame, cfg):
+    """Median HSV of this frame's grass (the pitch's own green)."""
+    hsv = cv2.cvtColor(cv2.resize(frame, None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA),
+                       cv2.COLOR_BGR2HSV).reshape(-1, 3)
+    g = hsv[(hsv[:, 0] >= cfg.grass_h[0]) & (hsv[:, 0] <= cfg.grass_h[1]) &
+            (hsv[:, 1] >= cfg.grass_s_min) & (hsv[:, 2] >= cfg.grass_v_min)]
+    return np.median(g, axis=0) if len(g) > 50 else None
+
+
+def shirt_feature(frame, box, cfg, ref=None):
+    """Median Lab colour of the shirt area with grass pixels removed. None if too little is visible.
+    Only pixels close to THIS pitch's green (ref, from pitch_ref) count as grass, so a green kit
+    (Algeria, Celtic, Mexico...) is kept. Without ref, falls back to the wide grass hue range."""
     x1, y1, x2, y2 = box.astype(int)
     bw, bh = x2 - x1, y2 - y1
     if bw < 4 or bh < 10:
@@ -15,9 +26,15 @@ def shirt_feature(frame, box, cfg):
     if crop.size == 0:
         return None
     hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
-    lo = np.array([cfg.grass_h[0], cfg.grass_s_min, cfg.grass_v_min], np.uint8)
-    hi = np.array([cfg.grass_h[1], 255, 255], np.uint8)
-    keep = cv2.inRange(hsv, lo, hi) == 0
+    if ref is not None:
+        h = hsv.astype(np.int16)
+        near = ((np.abs(h[..., 0] - ref[0]) <= 7) & (np.abs(h[..., 1] - ref[1]) <= 50) &
+                (np.abs(h[..., 2] - ref[2]) <= 45))
+        keep = ~near
+    else:
+        lo = np.array([cfg.grass_h[0], cfg.grass_s_min, cfg.grass_v_min], np.uint8)
+        hi = np.array([cfg.grass_h[1], 255, 255], np.uint8)
+        keep = cv2.inRange(hsv, lo, hi) == 0
     if keep.sum() < 6:
         return None
     lab = cv2.cvtColor(crop, cv2.COLOR_BGR2LAB)[keep].astype(np.float32)

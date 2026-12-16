@@ -15,7 +15,7 @@ import numpy as np
 from . import ball as ballmod
 from .detect import make_detector
 from .field import FieldInfo, colour_hist, is_cut
-from .teams import assign_teams, shirt_feature, split_switches
+from .teams import assign_teams, pitch_ref, shirt_feature, split_switches
 from .tracker import CameraMotion, Tracker
 
 
@@ -123,7 +123,8 @@ def pass1(video, out, cfg, start=0.0, end=None, log=print):
             if is_det:
                 if S["tracker"] is None:
                     S["tracker"] = _new_tracker(fps / dstep, cfg, S["nextid"])
-                feats = [shirt_feature(frame, b, cfg) for b in pb]
+                _ref = pitch_ref(frame, cfg)
+                feats = [shirt_feature(frame, b, cfg, _ref) for b in pb]
                 tr = S["tracker"].update(S["acc"][:2], pb, pc, feats)
                 S["acc"] = np.eye(3)
                 boxes = []
