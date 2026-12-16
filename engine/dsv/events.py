@@ -131,8 +131,8 @@ def detect(res, log=print):
     ev = []
     for a, b in zip(sp.to_dict("records"), sp.iloc[1:].to_dict("records")):
         half = 1 if a["t1"] < H["k2"] else 2
-        if a["t1"] < H["k1"] or a["t1"] > H.get("end", 1e9):
-            continue
+        if a["t1"] < H["k1"] or a["t1"] > H.get("end", 1e9) or H.get("h1_end", H["k2"]) <= a["t1"] < H["k2"]:
+            continue  # before kick-off, half-time break, after the end
         right = _attack_right(a["team"], half, H)
         gap = b["t0"] - a["t1"]
         conf = round(_seen_frac(seen, a["i1"], b["i0"]), 2)
@@ -208,6 +208,8 @@ def detect(res, log=print):
     # carries: a spell in which the holder moves the ball 10 m+ towards goal (progressive carry)
     for a in sp.to_dict("records"):
         if not (np.isfinite(a["x0"]) and np.isfinite(a["x1"])) or a["t1"] - a["t0"] < 0.8:
+            continue
+        if a["t0"] < H["k1"] or a["t0"] > H.get("end", 1e9) or H.get("h1_end", H["k2"]) <= a["t0"] < H["k2"]:
             continue
         half = 1 if a["t0"] < H["k2"] else 2
         right = _attack_right(a["team"], half, H)
