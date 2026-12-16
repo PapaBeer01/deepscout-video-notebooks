@@ -117,16 +117,38 @@ def find_halves(pos, extras, log=print):
     end = float(gt.t.max()) if len(gt) else float(pos.time_s.max())
     if not two_halves:
         end = k2 - 1
+    # half-time: the first half ends before the break, not at the second-half kick-off. The break is the
+    # longest stretch (60 s+) between 40 min after kick-off and the 2nd-half kick-off with play stopped:
+    # few players on the pitch. Without a visible break (edited out), the first half runs to the 2nd kick-off.
+    h1_end = k2
+    if two_halves:
+        w = o[o.time_s.between(k1 + 40 * 60, k2)]
+        if len(w):
+            per = w.groupby("frame").size()
+            tf = w.groupby("frame").time_s.first()
+            b = (tf // 5).astype(int)
+            busy = per.groupby(b).mean().reindex(range(int((k1 + 40 * 60) // 5), int(k2 // 5) + 1)).fillna(0) >= 8
+            best, cur = (0, None), None
+            for i, ok in busy.items():
+                if not ok:
+                    cur = cur if cur is not None else i
+                    if (i - cur + 1) > best[0]:
+                        best = (i - cur + 1, cur)
+                else:
+                    cur = None
+            if best[0] * 5 >= 60:
+                h1_end = float(best[1] * 5)
+                log(f"halves: half-time break from {h1_end / 60:.1f} min ({best[0] * 5 / 60:.1f} min long)")
     log(f"halves: kick-off {k1 / 60:.1f} min, 2nd half {k2 / 60:.1f} min, end {end / 60:.1f} min (video time); "
         f"team {h1_left} defends the left goal in the 1st half")
     # other restarts from the centre spot inside a half are likely goals (the team that conceded kicks off)
     side2 = "R" if side1 == "L" else "L"
-    rs = k[(k.n >= 5) & (((k.t > k1 + 60) & (k.t < k2 - 120) & (k.side == side1)) |
+    rs = k[(k.n >= 5) & (((k.t > k1 + 60) & (k.t < h1_end - 60) & (k.side == side1)) |
                          ((k.t > k2 + 60) & (k.t < end) & (k.side == side2)))]
     restarts = [round(float(t), 1) for t in rs.t]
     if restarts:
         log("possible goals (centre restarts) at video min: " + ", ".join(f"{t / 60:.1f}" for t in restarts))
-    return dict(k1=k1, k2=k2, end=end, h1_left=h1_left, restarts=restarts)
+    return dict(k1=k1, h1_end=h1_end, k2=k2, end=end, h1_left=h1_left, restarts=restarts)
 
 
 def find_goals(ps, H, log=print):
@@ -166,7 +188,9 @@ def find_goals(ps, H, log=print):
 
 
 def _half(t, H):
-    return np.where(t < H["k1"], 0, np.where(t < H["k2"], 1, np.where(t <= H["end"], 2, 0)))
+    """0 = not play (before kick-off, half-time break, after the end), 1 or 2."""
+    h1e = H.get("h1_end", H["k2"])
+    return np.where(t < H["k1"], 0, np.where(t < h1e, 1, np.where(t < H["k2"], 0, np.where(t <= H["end"], 2, 0))))
 
 
 def _attack_right(team, half, H):

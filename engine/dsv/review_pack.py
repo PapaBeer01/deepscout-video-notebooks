@@ -6,7 +6,7 @@ Makes RESULTS_FOLDER/review_pack/ (zip it, or copy the folder):
     manifest.json   players-to-be (stitched tracks), events, per-track stats, team names
     crops/          a few photos of each player-to-be
     clips/          3-4 s clips of shots, goals and doubtful events
-Open "Deep Scout Tagger.html", pick the review_pack folder, tag, review, export.
+Open results.zip in the Deep Scout Tagger app: it reads this folder straight from the zip.
 
 Stitching: when the tracker loses a player and starts a new track, the two pieces are joined if the new
 track starts within 2 s, close enough to be reached at 9 m/s, on the same team, and it is the only
@@ -139,6 +139,30 @@ def build(res, video, max_clips=150, log=print):
             if subprocess.run(cmd).returncode == 0:
                 clips[int(r.eid)] = name
 
+    # each team's kit as the footage shows it: sample photos of its most-seen players and the shirt colour
+    team_photos, kit = {}, {}
+    chain_team = {c: tl[tl.track_id == ts[0]].team.iloc[0] for c, ts in chains.items() if c in keep_chains}
+    chain_seen = {c: sum(seen_s.get(t, 0) for t in chains[c]) for c in chain_team}
+    for tm in ("A", "B", "other"):
+        cs = sorted([c for c, x in chain_team.items() if x == tm and crops.get(c)], key=lambda c: -chain_seen[c])[:6]
+        team_photos[tm] = [crops[c][0] for c in cs]
+        px = []
+        for c in cs:
+            im = cv2.imread(str(out / "crops" / crops[c][0]))
+            if im is None:
+                continue
+            h, w = im.shape[:2]
+            torso = im[int(0.25 * h):int(0.5 * h), int(0.3 * w):int(0.7 * w)].reshape(-1, 3)
+            hsv = cv2.cvtColor(torso[None], cv2.COLOR_BGR2HSV)[0]
+            grass = (hsv[:, 0] > 30) & (hsv[:, 0] < 90) & (hsv[:, 1] > 60)
+            px.append(torso[~grass])
+        if px:
+            allp = np.concatenate(px).astype(np.float32)
+            # the shirt is the biggest colour group on the torso (skin, shadow and numbers are smaller ones)
+            _, lab, cen = cv2.kmeans(allp, 3, None, (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 20, 1.0), 3, cv2.KMEANS_PP_CENTERS)
+            b_, g_, r_ = cen[np.bincount(lab.ravel(), minlength=3).argmax()].astype(int)
+            kit[tm] = f"#{r_:02x}{g_:02x}{b_:02x}"
+
     tracks = []
     for t, c in chain.items():
         if c not in keep_chains:
@@ -153,14 +177,12 @@ def build(res, video, max_clips=150, log=print):
     evr = recs(ev)
     for e in evr:
         e["clip"] = clips.get(int(e["eid"]))
-    man = dict(version=1, names=teams.get("names") or {"A": "Team A", "B": "Team B"},
-               colours=teams.get("colours") or {"A": "#2f6fdf", "B": "#e0602f"},
+    man = dict(version=2, id=f"{video.stem}:{len(tracks)}:{len(evr)}", names=teams.get("names") or {"A": "Team A", "B": "Team B"},
+               colours=teams.get("colours") or {"A": kit.get("A", "#2f6fdf"), "B": kit.get("B", "#e0602f")},
+               kit=kit, team_photos=team_photos,
                chains=[dict(id=int(c), crops=crops.get(c, [])) for c in keep_chains],
                tracks=tracks, events=evr, track_stats=recs(st), physical=recs(ph))
     (out / "manifest.json").write_text(json.dumps(man))
-    tg = Path(__file__).resolve().parent.parent / "tagger" / "Deep Scout Tagger.html"
-    if tg.exists():  # the tagger travels with the pack
-        (res / "Deep Scout Tagger.html").write_bytes(tg.read_bytes())
     log(f"review pack: {len(keep_chains)} players-to-be, {sum(len(v) for v in crops.values())} photos, "
         f"{len(clips)} clips -> {out}")
     return out
