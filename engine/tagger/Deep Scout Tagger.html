@@ -768,7 +768,26 @@ const KINDS = ["tackle", "ground duel", "aerial duel", "contested ball (50-50)"]
 const WON_BALL = ["tackle/duel won", "interception", "recovery", "save/block"];
 const clipWin = e => e && e.clip_from != null ? [-e.clip_from, e.clip_to] : WON_BALL.includes(e?.type) ? [1.5, 2] : [1.5, 2];  // older results: every clip ran 1.5 s before to 2 s after
 const kindOf = (e, f) => (f && f.kind) || e.duel_kind || "";
+const WONBALL = ["tackle/duel won", "interception", "recovery"];
+const wonBall = e => WONBALL.includes(e.type) && e.to_track != null;  // the program's event: track won the ball off to_track
+const flipped = (e, f) => !!(f.team && f.team !== e.team);
+function whoWon(e, f) { f = f || {}; return f.player || (flipped(e, f) ? (wonBall(e) ? playerOfTrack(e.to_track) : null) : playerOfTrack(e.track)); }
+function whoLost(e, f) { f = f || {}; if (!wonBall(e) && !f.loser) return null; return f.loser || (flipped(e, f) ? playerOfTrack(e.track) : playerOfTrack(e.to_track)); }
+function wonName(e, f) { f = f || {}; const pk = whoWon(e, f); if (pk) return label(pk); return flipped(e, f) ? (wonBall(e) ? trackName(e.to_track) : tn(f.team)) : trackName(e.track); }
+function lostName(e, f) { f = f || {}; const pk = whoLost(e, f); if (pk) return label(pk); return wonBall(e) ? (flipped(e, f) ? trackName(e.track) : trackName(e.to_track)) : ""; }
+const bothTeamsOpts = (cur, none) => `<option value="">${esc(none)}</option>` + ["A", "B"].map(t => `<optgroup label="${esc(tn(t))}">${Object.entries(S.players).filter(([, p]) => p.team === t)
+  .sort((a, b) => (+a[1].number || 99) - (+b[1].number || 99)).map(([k]) => `<option value="${k}" ${cur === k ? "selected" : ""}>${esc(label(k))}</option>`).join("")}</optgroup>`).join("");
+function setWinner(e, fx, pk) { fx.player = pk || undefined; if (pk && S.players[pk]) fx.team = S.players[pk].team === e.team ? undefined : S.players[pk].team; }
+function swapDuel(e, fx) {  // the other side won it: winner and loser trade places
+  const w = whoWon(e, fx), l = whoLost(e, fx), now = fx.team || e.team, other = now === "A" ? "B" : "A";
+  fx.team = other === e.team ? undefined : other; fx.player = l || undefined; fx.loser = w || undefined;
+  if (!fx.player) delete fx.player; if (!fx.loser) delete fx.loser;
+}
 const TYPES = ["pass", "shot", "tackle/duel won", "interception", "recovery", "progressive carry", "save/block", "throw-in", "corner", "clearance", "foul", "dribble"];
+function clipWho(e, f, type) {
+  if (wonBall(e) || WONBALL.includes(type)) { const l = lostName(e, f); return wonName(e, f) + (l ? " won it from " + l : ""); }
+  return wonName(e, f) + (e.to_track != null && type === "pass" ? " → " + trackName(e.to_track) : "");
+}
 function renderReview() {
   if (M.lite) { $("#app").innerHTML = '<p class="hint">No clips in this older results file. Run the match again with the re-imported notebook.</p>'; return; }
   let evs = clips();
@@ -776,19 +795,21 @@ function renderReview() {
   else if (F.ev === "todo") evs = evs.filter(e => !S.evFix[e.eid]);
   const playersOf = team => Object.entries(S.players).filter(([, p]) => p.team === team);
   $("#app").innerHTML = `
-  <p class="hint">Mark each clip: correct, not an event, or fix its type or player. Goals first. Only these need you.</p>
+  <p class="hint">Mark each clip: correct, not an event, or fix its type or player. Goals first. Only these need you. For a duel, tackle or interception, <b>Won by</b> and <b>Lost by</b> set the two players (either team), and <b>⇄ Other side won it</b> swaps them when the program got the winner the wrong way round.</p>
   <div class="row"><select id="fev"><option value="todo">Not checked yet</option><option value="goals">Goals</option><option value="all">All clips</option></select><span class="mute small">${evs.length} shown</span></div>
-  ${evs.slice(0, 60).map(e => { const f = S.evFix[e.eid] || {}, type = f.type || e.type, who = f.player ? label(f.player) : trackName(e.track);
+  ${evs.slice(0, 60).map(e => { const f = S.evFix[e.eid] || {}, type = f.type || e.type, duel = wonBall(e) || WONBALL.includes(type);
     const isGoal = e.type === "shot" && e.outcome === "goal";
     return `<div class="ev ${f.ok === true ? "ok" : f.ok === false ? "bad" : ""}" data-e="${e.eid}">
       <video data-src="${esc("clips/" + e.clip)}" controls muted playsinline preload="metadata"></video>
-      <div><div><span class="tag" style="background:${esc(tc(e.team))};color:#000">${esc(tn(e.team))}</span><span class="tag">${esc(type)}${kindOf(e, f) ? " · " + esc(kindOf(e, f)) : ""}</span><span class="tag">${mmss(e.t)}</span>
+      <div><div><span class="tag tm" style="background:${esc(tc(f.team || e.team))};color:#000">${esc(tn(f.team || e.team))}</span><span class="tag">${esc(type)}${kindOf(e, f) ? " · " + esc(kindOf(e, f)) : ""}</span><span class="tag">${mmss(e.t)}</span>
         ${e.outcome ? `<span class="tag">${esc(e.outcome)}</span>` : ""}${e.type === "shot" && e.xg != null ? `<span class="tag">xG ${(+e.xg).toFixed(2)}</span>` : ""}</div>
-        <div class="who" style="margin:4px 0">${esc(who)}${e.to_track != null && type === "pass" ? ` → ${esc(trackName(e.to_track))}` : ""}</div>
+        <div class="who" style="margin:4px 0">${esc(clipWho(e, f, type))}</div>
         <div class="mute small">Program's confidence ${Math.round((e.conf || 0) * 100)}% · clip runs ${clipWin(e)[0]} s before to ${clipWin(e)[1]} s after the tag</div>
         <div class="row" style="margin:12px 0 0"><button class="btn go ok">✓ ${isGoal ? "Goal confirmed" : "Correct"}</button><button class="btn no x">✗ ${isGoal ? "Not a goal" : "Not an event"}</button>
           <select class="ty" aria-label="Type">${TYPES.map(t => `<option ${t === type ? "selected" : ""}>${t}</option>`).join("")}</select>
-          <select class="pl" aria-label="Player"><option value="">${isGoal ? "Scorer" : "Player"}: as detected</option>${playersOf(e.team).map(([k]) => `<option value="${k}" ${f.player === k ? "selected" : ""}>${esc(label(k))}</option>`).join("")}</select></div></div></div>`; }).join("") || '<p class="mute">Nothing left here.</p>'}`;
+          <select class="pl" aria-label="${duel ? "Who won the ball" : isGoal ? "Scorer" : "Player"}">${bothTeamsOpts(f.player, (duel ? "Won by" : isGoal ? "Scorer" : "Player") + ": as detected")}</select>
+          ${duel ? `<select class="ls" aria-label="Who lost the ball">${bothTeamsOpts(f.loser, "Lost by: as detected")}</select><button class="btn sw">⇄ Other side won it</button>
+          ${type === "tackle/duel won" ? `<select class="kd" aria-label="Kind of duel"><option value="">Kind of duel?</option>${KINDS.map(k => `<option ${k === kindOf(e, f) ? "selected" : ""}>${k}</option>`).join("")}</select>` : ""}` : ""}</div></div></div>`; }).join("") || '<p class="mute">Nothing left here.</p>'}`;
   fillMedia();
   $("#fev").value = F.ev; $("#fev").onchange = e => { F.ev = e.target.value; render(); };
   $("#app").querySelectorAll(".ev").forEach(el => { const id = el.dataset.e, fx = () => (S.evFix[id] ||= {});
@@ -796,7 +817,13 @@ function renderReview() {
     const mark = ok => { fx().ok = ok; if (goal) S.goals[id] = ok ? "yes" : "no"; save(); el.classList.toggle("ok", ok); el.classList.toggle("bad", !ok); };
     el.querySelector(".ok").onclick = () => mark(true); el.querySelector(".x").onclick = () => mark(false);
     el.querySelector(".ty").onchange = e => { fx().type = e.target.value; mark(true); };
-    el.querySelector(".pl").onchange = e => { fx().player = e.target.value || undefined; mark(true); };
+    const ev = M.events.find(x => String(x.eid) === id);
+    const redraw = () => { const f = S.evFix[id] || {}, t = f.team || ev.team, tag = el.querySelector(".tm");
+      el.querySelector(".who").textContent = clipWho(ev, f, f.type || ev.type); if (tag) { tag.textContent = tn(t); tag.style.background = tc(t); } };
+    el.querySelector(".pl").onchange = e => { setWinner(ev, fx(), e.target.value); mark(true); redraw(); };
+    const ls = el.querySelector(".ls"); if (ls) ls.onchange = e => { fx().loser = e.target.value || undefined; mark(true); redraw(); };
+    const sw = el.querySelector(".sw"); if (sw) sw.onclick = () => { swapDuel(ev, fx()); mark(true); render(); toast("Swapped: " + clipWho(ev, S.evFix[id], S.evFix[id].type || ev.type)); };
+    const kd = el.querySelector(".kd"); if (kd) kd.onchange = e => { fx().kind = e.target.value && e.target.value !== ev.duel_kind ? e.target.value : undefined; mark(true); redraw(); };
   });
 }
 
@@ -805,9 +832,9 @@ const EVCOL = { shot: "#f0c24b", pass: "#5aa0ff", "tackle/duel won": "#e86a5f", 
 let WSEL = null;  // eid of the event picked in the list
 function evView(e) {  // an auto event as it stands after your corrections
   const f = S.evFix[e.eid] || {}, team = f.team || e.team;
-  const pk = f.player || (f.team && f.team !== e.team ? null : playerOfTrack(e.track));
-  return { e, f, eid: String(e.eid), t: f.t ?? e.t, type: f.type || e.type, kind: kindOf(e, f), team, outcome: e.outcome, removed: f.ok === false, changed: !!(f.type || f.team || f.player || f.kind || f.t != null || f.ok === false),
-    who: pk ? label(pk) : f.team && f.team !== e.team ? tn(team) : trackName(e.track), pk };
+  const pk = whoWon(e, f);
+  return { e, f, eid: String(e.eid), t: f.t ?? e.t, type: f.type || e.type, kind: kindOf(e, f), team, outcome: e.outcome, removed: f.ok === false, changed: !!(f.type || f.team || f.player || f.loser || f.kind || f.t != null || f.ok === false),
+    who: clipWho(e, f, f.type || e.type), pk };
 }
 function watchEvents() {
   const auto = M.events.map(evView);
@@ -851,7 +878,8 @@ async function renderWatch() {
       <div class="row" style="margin:10px 0 0">
         <select id="fxty" aria-label="Event type">${TYPES.map(t => `<option ${t === x.type ? "selected" : ""}>${t}</option>`).join("")}</select>
         <select id="fxtm" aria-label="Team"><option value="A" ${x.team === "A" ? "selected" : ""}>${esc(tn("A"))}</option><option value="B" ${x.team === "B" ? "selected" : ""}>${esc(tn("B"))}</option></select>
-        <select id="fxpl" aria-label="Player">${plOpts(x.team, x.f.player)}</select>
+        <select id="fxpl" aria-label="Player">${WONBALL.includes(x.type) ? bothTeamsOpts(x.f.player, "Won by: as detected") : plOpts(x.team, x.f.player)}</select>
+        ${WONBALL.includes(x.type) ? `<select id="fxls" aria-label="Who lost the ball">${bothTeamsOpts(x.f.loser, "Lost by: as detected")}</select><button class="btn small" id="fxsw">⇄ Other side won it</button>` : ""}
         ${x.type === "tackle/duel won" ? `<select id="fxkd" aria-label="Kind of duel"><option value="">Kind of duel?</option>${KINDS.map(k => `<option ${k === x.kind ? "selected" : ""}>${k}</option>`).join("")}</select>` : ""}</div>
       <div class="row" style="margin:0 0 8px"><span class="small mute">${(() => { const [b, a] = clipWin(x.e); return `Tagged at ${mmss(x.t)}${x.f.t != null ? ` (program said ${mmss(x.e.t)})` : ""}. ${x.e.clip ? `Its clip runs ${b} s before to ${a} s after the program's moment.` : ""}`; })()}</span>
         <button class="btn small" id="fxm">◀ 0.5 s</button><button class="btn small" id="fxp">0.5 s ▶</button><button class="btn small" id="fxhere">Move tag to the video's time</button></div>
@@ -861,7 +889,9 @@ async function renderWatch() {
     const done = msg => { save(); draw(); if (msg) toast(msg); };
     $("#fxty").onchange = e => { fx().type = e.target.value === x.e.type ? undefined : e.target.value; fx().ok = true; done("Type changed"); };
     $("#fxtm").onchange = e => { const t = e.target.value; fx().team = t === x.e.team ? undefined : t; fx().player = undefined; fx().ok = true; done("Team changed"); };
-    $("#fxpl").onchange = e => { fx().player = e.target.value || undefined; fx().ok = true; done("Player changed"); };
+    $("#fxpl").onchange = e => { if (WONBALL.includes(x.type)) setWinner(x.e, fx(), e.target.value); else fx().player = e.target.value || undefined; fx().ok = true; done("Player changed"); };
+    const fls = $("#fxls"); if (fls && fls.dataset !== undefined) fls.onchange = e => { fx().loser = e.target.value || undefined; fx().ok = true; done("Loser changed"); };
+    const fsw = $("#fxsw"); if (fsw) fsw.onclick = () => { swapDuel(x.e, fx()); fx().ok = true; done("Winner and loser swapped"); };
     const kd = $("#fxkd"); if (kd) kd.onchange = e => { fx().kind = e.target.value && e.target.value !== x.e.duel_kind ? e.target.value : undefined; fx().ok = true; done("Kind of duel set"); };
     const nudge = d => { const t = Math.max(0, +((x.f.t ?? x.e.t) + d).toFixed(1)); fx().t = Math.abs(t - x.e.t) < 0.05 ? undefined : t; fx().ok = true; done(); seek(t); };
     $("#fxm").onclick = () => nudge(-0.5); $("#fxp").onclick = () => nudge(0.5);
@@ -913,10 +943,10 @@ const COLS = [["minutes", "Min"], ["distance_km", "Dist km"], ["top_speed_kmh", 
   ["forward", "Fwd"], ["sideways", "Side"], ["back", "Back"], ["long", "Long"], ["through_balls", "Through"], ["crosses", "Cross"],
   ["key_passes", "Key P"], ["assists", "Ast"], ["xa", "xA"], ["sca", "SCA"], ["gca", "GCA"], ["xt_added", "xT+"],
   ["progressive_carries", "Prog C"], ["carries_box", "C→box"], ["shots", "Shots"], ["goals", "Goals"], ["xg", "xG"],
-  ["tackles", "Tackles"], ["ground_duels", "Ground duels"], ["aerial_duels", "Aerial duels"], ["interceptions", "Int"], ["recoveries", "Recov"], ["pressures", "Press"], ["saves_blocks", "Saves/blk"]];
+  ["tackles", "Tackles"], ["ground_duels", "Ground duels"], ["aerial_duels", "Aerial duels"], ["duels_lost", "Duels lost"], ["interceptions", "Int"], ["recoveries", "Recov"], ["pressures", "Press"], ["saves_blocks", "Saves/blk"]];
 function eventsFixed() {
   return M.events.map(e => { const f = S.evFix[e.eid] || {}; if (f.ok === false) return null;
-    const ne = Object.assign({}, e, { t: f.t ?? e.t, type: f.type || e.type, team: f.team || e.team, duel_kind: kindOf(e, f) || null, _player: f.player || (f.team && f.team !== e.team ? null : playerOfTrack(e.track)) });
+    const ne = Object.assign({}, e, { t: f.t ?? e.t, type: f.type || e.type, team: f.team || e.team, duel_kind: kindOf(e, f) || null, _player: whoWon(e, f), _loser: whoLost(e, f) });
     if (e.type === "shot" && e.outcome === "goal" && S.goals[e.eid] === "no") ne.outcome = "saved/blocked";
     return ne; }).filter(Boolean).concat(addedGoals(), addedEvents());
 }
@@ -928,7 +958,8 @@ function computeStats() {
     for (const t of ts) { const r = phys[t.id]; p.seen_s += t.seen;
       if (r) { p.distance_m += r.distance_m || 0; p.sprints += r.sprints || 0; p.hsr_sprint_m += (r.hsr_m || 0) + (r.sprint_m || 0); p.top_speed_kmh = Math.max(p.top_speed_kmh, r.top_speed_kmh || 0); }
       p.pressures += tst[t.id]?.pressures || 0; } }
-  for (const e of eventsFixed()) { const p = P[e._player]; if (!p) continue; const ty = e.type;
+  for (const e of eventsFixed()) { if (e.type === "tackle/duel won" && P[e._loser] && e._loser !== e._player) P[e._loser].duels_lost++;
+    const p = P[e._player]; if (!p) continue; const ty = e.type;
     if (ty === "pass" || ty === "throw-in" || ty === "corner") { p.passes++; if (e.outcome === "complete") p.passes_ok++;
       if (e.progressive && e.outcome === "complete") p.progressive_passes++; if (e.final_third_entry) p.final_third_passes++; if (e.box_entry) p.box_passes++;
       if (e.direction && p[e.direction] != null) p[e.direction]++; if (e.length === "long") p.long++; if (e.through_ball) p.through_balls++; if (e.cross) p.crosses++; }
