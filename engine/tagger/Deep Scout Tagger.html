@@ -4,280 +4,1008 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Deep Scout Tagger</title>
+<meta name="claude:search" content="An offline football match tagging app. Open a match results zip to tag players from photos, review doubtful events with short clips, watch the match video with clickable event markers, see heat maps, average positions and field tilt, and export player and team stats. Dark pitch-green interface like a video analysis tool.">
 <style>
-  :root { --bg:#0f1418; --panel:#182028; --line:#2a3540; --text:#e8edf1; --mute:#93a1ad; --acc:#3fb37f; --bad:#e0605a; --warn:#e8b54a; }
-  * { box-sizing: border-box; }
-  body { margin:0; font:14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--text); }
-  header { position:sticky; top:0; z-index:5; background:#0b0f12; border-bottom:1px solid var(--line); padding:10px 16px; display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
-  header h1 { font-size:16px; margin:0 12px 0 0; letter-spacing:.3px; }
-  nav button { background:none; border:0; color:var(--mute); padding:8px 12px; font:inherit; cursor:pointer; border-radius:8px; }
-  nav button.on { color:var(--text); background:var(--panel); }
-  .spacer { flex:1; }
-  .btn { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:7px 12px; font:inherit; cursor:pointer; }
-  .btn:hover { border-color:#3c4a57; }
-  .btn.acc { background:var(--acc); border-color:var(--acc); color:#06120c; font-weight:600; }
-  .btn.bad { border-color:var(--bad); color:#ffb3ae; }
-  main { padding:16px; max-width:1400px; margin:0 auto; }
-  .hint { color:var(--mute); margin:0 0 14px; }
-  .start { max-width:620px; margin:60px auto; background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:28px; }
-  .start h2 { margin-top:0; }
-  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:12px; }
-  select, input[type=text], input[type=number] { background:#0b0f12; color:var(--text); border:1px solid var(--line); border-radius:7px; padding:6px 8px; font:inherit; }
-  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(250px, 1fr)); gap:12px; }
-  .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:10px; position:relative; }
-  .card.sel { outline:2px solid var(--warn); }
-  .card.done { border-color:#2d6b4f; }
-  .card.gone { opacity:.45; }
-  .pics { display:flex; gap:4px; height:120px; margin-bottom:8px; }
-  .pics img { height:120px; width:auto; max-width:25%; object-fit:cover; border-radius:6px; background:#000; flex:1; }
-  .chip { display:inline-block; width:10px; height:10px; border-radius:3px; margin-right:6px; vertical-align:middle; }
-  .meta { color:var(--mute); font-size:12px; }
-  .who { font-weight:600; margin:2px 0 6px; }
-  .card .ctl { display:flex; gap:6px; flex-wrap:wrap; }
-  .card .ctl select { flex:1; min-width:0; }
-  .tick { position:absolute; top:8px; right:8px; width:18px; height:18px; }
-  .ev { display:grid; grid-template-columns: minmax(280px, 460px) 1fr; gap:14px; background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:12px; margin-bottom:12px; }
-  .ev video { width:100%; border-radius:8px; background:#000; }
-  .ev.ok { border-color:#2d6b4f; } .ev.no { border-color:#6b2d2d; opacity:.6; }
-  .tag { display:inline-block; padding:2px 8px; border-radius:20px; background:#24303b; font-size:12px; margin-right:6px; }
-  table { border-collapse:collapse; width:100%; font-size:13px; }
-  th, td { padding:6px 8px; border-bottom:1px solid var(--line); text-align:right; white-space:nowrap; }
-  th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align:left; }
-  th { position:sticky; top:0; background:#0b0f12; color:var(--mute); font-weight:500; cursor:pointer; }
-  .tablewrap { overflow:auto; max-height:72vh; border:1px solid var(--line); border-radius:10px; }
-  .pill { font-size:12px; color:var(--mute); }
-  .bar { height:6px; background:#24303b; border-radius:4px; overflow:hidden; width:160px; display:inline-block; vertical-align:middle; }
-  .bar i { display:block; height:100%; background:var(--acc); }
-  @media (max-width:700px){ .ev{ grid-template-columns:1fr; } }
+:root{color-scheme:dark;--bg:#0d1512;--panel:#15201b;--panel2:#1b2a23;--line:#27392f;--ink:#e9f1ec;--mute:#93a89c;--acc:#35c27a;--acc2:#0f3b26;--bad:#e86a5f;--warn:#f0c24b}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "Segoe UI",system-ui,-apple-system,Roboto,sans-serif;overflow-x:clip}
+button,select,input{font:inherit;color:inherit}
+.btn{background:var(--panel2);border:1px solid var(--line);border-radius:9px;padding:8px 14px;cursor:pointer;min-height:40px}
+.btn:hover{border-color:#3d5a4a}.btn:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+.btn.go{background:var(--acc);border-color:var(--acc);color:#04170d;font-weight:650}.btn.no{border-color:#7a3a35;color:#ffbdb6}
+select,input[type=text],input[type=number]{background:#0a110e;border:1px solid var(--line);border-radius:8px;padding:7px 9px;min-height:40px}
+.mute{color:var(--mute)}.small{font-size:13px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body>
-<header>
-  <h1>Deep Scout Tagger</h1>
-  <nav id="nav" hidden>
-    <button data-tab="players" class="on">1 · Players</button>
-    <button data-tab="review">2 · Review events</button>
-    <button data-tab="stats">3 · Stats &amp; export</button>
-  </nav>
-  <div class="spacer"></div>
-  <span id="progress" class="pill"></span>
-</header>
+<style>
+header{position:sticky;top:0;z-index:9;background:#09100d;border-bottom:1px solid var(--line);display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:8px 14px}
+header b{font-size:16px;margin-right:10px;letter-spacing:.2px}
+nav{display:flex;gap:2px;flex-wrap:wrap}
+nav button{background:none;border:0;border-radius:8px;padding:8px 12px;color:var(--mute);cursor:pointer;min-height:40px}
+nav button.on{background:var(--panel2);color:var(--ink)}
+nav .n{display:inline-block;min-width:20px;padding:0 6px;margin-left:6px;border-radius:10px;background:var(--warn);color:#2a1d00;font-size:12px;font-weight:700}
+header .sp{flex:1}
+main{max-width:1320px;margin:0 auto;padding:18px 16px 60px}
+</style>
+<header><b>Deep Scout Tagger</b><nav id="nav" hidden></nav><span class="sp"></span><span id="saved" class="small" style="margin-right:6px" role="status"></span><span id="match" class="mute small"></span><button class="btn" id="inst" hidden>Install as app</button></header>
 <main id="app">
-  <div class="start">
-    <h2>Open a review pack</h2>
-    <p class="hint">Pick the <b>review_pack</b> folder from a Deep Scout run (unzip it first). Everything stays on this computer; nothing is uploaded.</p>
-    <div class="row"><input type="file" id="pick" webkitdirectory directory multiple></div>
-    <p class="hint">Your work is saved in this browser as you go. To move it to another computer or share it, use <b>Export</b> on tab 3, and <b>Load tags</b> there to continue.</p>
+<style>
+.open{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:28px;align-items:center;min-height:70vh}
+.open h1{font-size:clamp(32px,5vw,50px);line-height:1.05;margin:0 0 14px}
+.open p{max-width:60ch}
+.drop{border:2px dashed #3a5a49;border-radius:18px;padding:34px;text-align:center;background:radial-gradient(circle at 50% 0,#173326,transparent 70%)}
+.drop.over{border-color:var(--acc);background:#16301f}
+.pitch{aspect-ratio:105/68;width:100%;border-radius:14px;background:repeating-linear-gradient(90deg,#1d6b3c 0 9.52%,#1a6136 9.52% 19.04%);position:relative;overflow:hidden;box-shadow:0 20px 60px #0008}
+.pitch i{position:absolute;border:2px solid #ffffffb0}
+@media(max-width:820px){.open{grid-template-columns:1fr}}
+</style>
+<section class="open">
+  <div>
+    <h1>Open a match. Fix what needs you. Export the stats.</h1>
+    <p class="mute">Choose the <b>results.zip</b> from a Deep Scout run — no unzipping. The app lists what needs your input, shows the clips, plays the match video with every event marked, draws heat maps and builds player stats. Everything stays on this computer.</p>
+    <div class="drop" id="drop">
+      <p style="margin-top:0"><b>Drop results.zip here</b></p>
+      <label class="btn go">Choose results.zip<input type="file" id="pickzip" accept=".zip" hidden></label>
+      <label class="btn">or an unzipped folder<input type="file" id="pickdir" webkitdirectory directory multiple hidden></label>
+      <p id="loadmsg" style="margin-bottom:0;color:var(--warn);font-weight:600"></p>
+    </div>
   </div>
+  <div class="pitch" aria-hidden="true"><i style="inset:4%"></i><i style="left:50%;top:4%;bottom:4%;border-width:0 0 0 2px"></i><i style="left:42%;top:36%;width:16%;height:28%;border-radius:50%"></i><i style="left:4%;top:24%;width:15%;height:52%"></i><i style="right:4%;top:24%;width:15%;height:52%"></i></div>
+</section>
 </main>
+<div id="dlg" hidden></div>
+<style>
+.hint{color:var(--mute);margin:0 0 16px;max-width:90ch}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:14px}
+.todo{display:grid;gap:12px}
+.task{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:14px;align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px}
+.task .dot{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;font-weight:800;background:#3a2f12;color:var(--warn)}
+.task.ok .dot{background:var(--acc2);color:var(--acc)}
+.task h3{margin:0;font-size:17px}.task p{margin:2px 0 0;color:var(--mute);font-size:14px}
+.meter{height:8px;border-radius:5px;background:#24352c;overflow:hidden;margin-top:8px;max-width:360px}.meter i{display:block;height:100%;background:var(--acc)}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:0 0 22px}
+.kpi{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px}.kpi b{display:block;font-size:24px}
+.teams{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
+.kit{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:10px}.btn.small{min-height:36px;padding:6px 10px;font-size:13px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:10px;position:relative}
+.card.done{border-color:#2f7a52}.card.gone{opacity:.45}.card.sel{outline:2px solid var(--warn)}
+.pics{display:flex;gap:4px;height:124px;margin-bottom:8px}.pics img{flex:1;height:100%;object-fit:cover;border-radius:7px;background:#000;max-width:25%}.kit .pics img,.task .pics img{max-width:17%}
+.chip{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:6px;vertical-align:-1px;border:1px solid #fff4}
+.who{font-weight:650}.tick{position:absolute;top:10px;right:10px;width:20px;height:20px}
+.ev{display:grid;grid-template-columns:minmax(0,440px) minmax(0,1fr);gap:16px;background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:12px;margin-bottom:12px}
+.ev.ok{border-color:#2f7a52}.ev.bad{border-color:#7a3a35;opacity:.6}.ev video{width:100%;border-radius:9px;background:#000;aspect-ratio:16/9}
+.tag{display:inline-block;padding:2px 9px;border-radius:20px;background:#24352c;font-size:13px;margin:0 6px 6px 0}
+.watch{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:14px}
+.watch video{width:100%;border-radius:12px;background:#000;aspect-ratio:16/9}
+.lane{position:relative;height:26px;background:#14201a;border-radius:7px;margin-top:8px;cursor:pointer}
+.lane i{position:absolute;top:4px;width:3px;height:18px;border-radius:2px}
+.evlist{max-height:72vh;overflow:auto;border:1px solid var(--line);border-radius:12px}
+.evlist button{display:flex;gap:8px;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid var(--line);padding:9px 12px;cursor:pointer}
+.evlist button:hover,.evlist button.on{background:var(--panel2)}
+.tw{overflow:auto;max-height:70vh;border:1px solid var(--line);border-radius:12px}
+table{border-collapse:collapse;width:100%;font-size:13.5px}th,td{padding:7px 9px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+th{position:sticky;top:0;background:#09100d;color:var(--mute);font-weight:500;cursor:pointer}th:nth-child(-n+2),td:nth-child(-n+2){text-align:left}
+#dlg{position:fixed;inset:0;background:#000a;display:grid;place-items:center;z-index:20}#dlg[hidden]{display:none}
+#dlg .box{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:20px;width:min(420px,92vw)}
+#dlg label{display:block;margin:10px 0 4px;color:var(--mute);font-size:14px}#dlg input{width:100%}
+.toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#0a110e;border:1px solid var(--acc);border-radius:10px;padding:10px 16px;z-index:30}
+@media(max-width:860px){.ev,.watch{grid-template-columns:1fr}.task{grid-template-columns:auto minmax(0,1fr)}.task .btn{grid-column:1/-1}}
+</style>
 <script>
+{
 "use strict";
-const $ = (s, el=document) => el.querySelector(s);
-const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-let M = null, FILES = {}, URLS = {}, KEY = "";
-let S = { players:{}, chainPlayer:{}, gone:{}, evFix:{}, minutes:{} };   // the user's work
-let tab = "players", sel = new Set(), filt = { team:"all", show:"untagged", ev:"doubtful" };
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const mmss = t => `${Math.floor(t / 60)}'${String(Math.floor(t % 60)).padStart(2, "0")}`;
+let SRC = null, M = null, KEY = "", URLS = {}, VIDEO_NAME = null;
+const blank = () => ({ players: {}, chainPlayer: {}, gone: {}, evFix: {}, minutes: {}, teams: {}, goals: {}, addGoals: [], addEvents: [], lineup: null, sug: {} });
+let S = blank();
+let tab = "todo", sel = new Set(), F = { team: "all", show: "untagged", ev: "todo", wtype: "all" }, sortBy = "minutes", per90 = false;
 
-function url(name){ if(!name || !FILES[name]) return ""; return URLS[name] ||= URL.createObjectURL(FILES[name]); }
-function save(){ try { localStorage.setItem(KEY, JSON.stringify(S)); } catch(e){} progress(); }
-function load(){ try { const s = JSON.parse(localStorage.getItem(KEY) || "null"); if (s) S = Object.assign(S, s); } catch(e){} }
+/* ---------- storage, toast ---------- */
+/* Tags are kept in two places. (1) This browser's localStorage: works in the Windows app and the installed desktop app.
+   (2) On claude.ai, a private copy in your own Claude account (db capability), because the claude.ai frame can refuse
+   or forget localStorage — that is why tags used to vanish. When a match opens, the newer copy wins. */
+const HAS_CLAUDE = !!window.claude?.use;
+const LOCAL_APP = location.hostname === "127.0.0.1" && location.protocol === "http:";  // the PC app: tags go to a file on this PC
+const LF = { ok: null, timer: 0, busy: false, again: false, folder: "" };
+function pushFile() {
+  if (!LOCAL_APP || !KEY) return;
+  clearTimeout(LF.timer);
+  LF.timer = setTimeout(async () => {
+    if (LF.busy) { LF.again = true; return; }
+    LF.busy = true;
+    try { const r = await fetch("/save?k=" + encodeURIComponent(KEY), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ version: 2, key: KEY, state: S }) });
+      LF.ok = r.ok; if (r.ok) LF.folder = (await r.text()) || LF.folder; } catch (e) { LF.ok = false; }
+    LF.busy = false; showSaved();
+    if (LF.again) { LF.again = false; pushFile(); }
+  }, 300);
+}
+async function readFile() {  // the PC app's tags file is the main copy: if it is newer than this browser's, use it
+  if (!LOCAL_APP || !KEY) return;
+  try { const r = await fetch("/load?k=" + encodeURIComponent(KEY), { cache: "no-store" });
+    if (r.status === 404) { LF.ok = true; pushFile(); return; }
+    if (!r.ok) throw new Error(r.status);
+    const d = await r.json(), st = d.state || d;
+    LF.ok = true;
+    if ((st._t || 0) > (S._t || 0)) { S = Object.assign(blank(), st); try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} render(); toast("Your tags are back from the file on this PC"); }
+    else if ((S._t || 0) > (st._t || 0)) pushFile();
+  } catch (e) { LF.ok = false; }
+  showSaved();
+}
+let STORE = null;  // promise of { db, uid } or null
+const store = () => STORE ||= (async () => { try {
+  const db = await window.claude?.use?.("db"); if (!db) return null;
+  const u = await window.claude.use("user"); const uid = await u?.id?.(); return uid ? { db, uid } : null;
+} catch (e) { return null; } })();
+if (HAS_CLAUDE) store();
+const SV = { read: false, busy: false, dirty: false, local: false, cloud: null, err: "", openT: 0 };
+const docRef = (c, key) => c.db.collection("data/users/" + c.uid).doc(key.replace(/[^A-Za-z0-9_.~:@+-]/g, "_").slice(0, 180));
+function showSaved() {
+  const el = $("#saved"); if (!el) return; if (!KEY) { el.textContent = ""; return; }
+  let t, c, tip = "";
+  if (SV.busy || SV.dirty && SV.cloud !== false) { t = "Saving…"; c = "var(--mute)"; }
+  else if (SV.cloud === true) { t = "✓ Saved"; c = "var(--acc)"; tip = "Saved to your Claude account" + (SV.local ? " and this browser" : "") + ". It will be here when you open this match again."; }
+  else if (LOCAL_APP && LF.ok === true) { t = "✓ Saved on this PC"; c = "var(--acc)"; tip = "Saved in a tags file on this PC" + (LF.folder ? " (" + LF.folder + ")" : "") + ". To put it in your Claude account later, open this match in the Tagger on claude.ai and use Load tags from a file on the Stats tab."; }
+  else if (LOCAL_APP && LF.ok === false) { t = SV.local ? "Saved in this app only" : "⚠ Not saved — use Save tags to a file"; c = SV.local ? "var(--warn)" : "var(--bad)"; tip = "The tags file on this PC couldn't be written. Use Save tags to a file on the Stats tab for a backup."; }
+  else if (!HAS_CLAUDE && SV.local) { t = "✓ Saved on this computer"; c = "var(--acc)"; tip = "Saved in this app's storage on this computer."; }
+  else if (SV.cloud === null && HAS_CLAUDE) { t = "Connecting…"; c = "var(--mute)"; tip = "Checking your Claude account for saved tags."; }
+  else if (SV.local) { t = "Saved in this browser only"; c = "var(--warn)"; tip = "Your Claude account couldn't be reached" + (SV.err ? " (" + SV.err + ")" : "") + ". Use Save tags to a file on the Stats tab for a backup file."; }
+  else { t = "⚠ Not saved — use Save tags to a file"; c = "var(--bad)"; tip = "Neither your Claude account nor this browser accepted the tags" + (SV.err ? " (" + SV.err + ")" : "") + ". Use Save tags to a file on the Stats tab."; }
+  el.textContent = t; el.style.color = c; el.title = tip;
+}
+function save() {
+  S._t = Date.now();
+  try { localStorage.setItem(KEY, JSON.stringify(S)); SV.local = true; } catch (e) { SV.local = false; }
+  navBadges(); pushFile(); pushCloud();
+}
+function load() {  // this browser's copy, at once; your account's copy follows in readCloud()
+  S = blank(); SV.local = false;
+  try { const s = JSON.parse(localStorage.getItem(KEY) || "null"); if (s) { S = Object.assign(blank(), s); SV.local = true; } } catch (e) {}
+  SV.openT = S._t || 0;
+}
+async function pushCloud() {
+  if (!HAS_CLAUDE) { showSaved(); return; }
+  if (SV.busy) { SV.dirty = true; showSaved(); return; }
+  SV.busy = true; showSaved();
+  try {
+    const c = await store();
+    if (!c) { SV.cloud = false; return; }
+    if (!SV.read) { SV.dirty = true; return; }  // never write before this match's saved copy has been read
+    do {
+      SV.dirty = false; const key = KEY, body = { key, savedAt: S._t || Date.now(), state: JSON.stringify(S) };
+      try { await docRef(c, key).set(body); }
+      catch (e) {
+        if (e?.code !== "unavailable") throw e;
+        await new Promise(r => setTimeout(r, 700 + Math.random() * 900)); await docRef(c, key).set(body);
+      }
+      SV.cloud = true; SV.err = "";
+    } while (SV.dirty);
+  } catch (e) { SV.cloud = false; SV.err = e?.code === "invalid_argument" ? "too much data for one save" : e?.code === "quota_exceeded" ? "storage full" : (e?.code || ""); }
+  finally { SV.busy = false; showSaved(); }
+}
+function readCloud() {
+  SV.read = false; SV.cloud = null; SV.err = ""; showSaved();
+  if (!HAS_CLAUDE) return;
+  const key = KEY;
+  store().then(c => {
+    if (key !== KEY) return;
+    if (!c) { SV.cloud = false; showSaved(); return; }
+    let done = false, unsub = null;
+    const timer = setTimeout(() => { if (!done && key === KEY) { SV.cloud = false; SV.err = "no answer yet"; showSaved(); } }, 10000);
+    const stop = () => { done = true; clearTimeout(timer); setTimeout(() => unsub && unsub(), 0); };
+    unsub = docRef(c, key).onSnapshot(snap => {
+      if (done) return; if (key !== KEY) return stop();
+      if (snap.metadata?.fromCache) return;  // wait for the confirmed copy
+      stop(); SV.read = true; SV.cloud = true;
+      const d = snap.exists ? snap.data() : null, rt = +d?.savedAt || 0;
+      if (d && typeof d.state === "string" && rt > SV.openT) {  // your account has tags this browser didn't open with
+        try { const edited = (S._t || 0) > SV.openT;
+          S = Object.assign(blank(), JSON.parse(d.state)); SV.openT = S._t || rt;
+          try { localStorage.setItem(KEY, d.state); SV.local = true; } catch (e) {}
+          $("#match").textContent = `${tn("A")} v ${tn("B")}`; render();
+          toast(edited ? "Loaded your saved tags (the last few seconds of changes were replaced)" : "Your saved tags are back");
+        } catch (e) {}
+      } else if ((S._t || 0) > rt) SV.dirty = true;  // this browser's copy is newer: send it up
+      if (SV.dirty) { SV.dirty = false; pushCloud(); } else showSaved();
+    }, e => { if (done) return; stop(); SV.cloud = false; SV.err = e?.code || ""; showSaved(); });
+  });
+}
+addEventListener("beforeunload", e => { if (SV.busy || SV.dirty && SV.cloud !== false) { e.preventDefault(); e.returnValue = ""; } });
+function toast(msg) { const d = document.createElement("div"); d.className = "toast"; d.textContent = msg; document.body.append(d); setTimeout(() => d.remove(), 2600); }
 
-$("#pick").addEventListener("change", async ev => {
-  for (const f of ev.target.files) {
-    const p = (f.webkitRelativePath || f.name).split("/"); const name = p[p.length-1];
-    if (name === "manifest.json") FILES.manifest = f; else FILES[name] = f;
+/* ---------- reading results.zip without unzipping (stored or deflated entries) ---------- */
+async function openZip(file) {
+  const tail = Math.min(file.size, 70000);
+  const buf = new DataView(await file.slice(file.size - tail).arrayBuffer());
+  let eocd = -1;
+  for (let i = tail - 22; i >= 0; i--) if (buf.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) throw new Error("Not a zip file");
+  let n = buf.getUint16(eocd + 10, true), cdSize = buf.getUint32(eocd + 12, true), cdOff = buf.getUint32(eocd + 16, true);
+  if (cdOff === 0xffffffff || n === 0xffff) {  // zip64
+    const loc = eocd - 20; const z64 = Number(buf.getBigUint64(loc + 8, true));
+    const d = new DataView(await file.slice(z64, z64 + 56).arrayBuffer());
+    n = Number(d.getBigUint64(32, true)); cdSize = Number(d.getBigUint64(40, true)); cdOff = Number(d.getBigUint64(48, true));
   }
-  if (!FILES.manifest) { alert("No manifest.json in that folder. Pick the review_pack folder."); return; }
-  M = JSON.parse(await FILES.manifest.text());
-  KEY = "dst:" + M.tracks.length + ":" + M.events.length + ":" + (M.events[0]?.t ?? 0);
-  load(); $("#nav").hidden = false; render();
-});
-$("#nav").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return;
-  tab = b.dataset.tab; [...$("#nav").children].forEach(x => x.classList.toggle("on", x === b)); render(); });
+  const cd = new DataView(await file.slice(cdOff, cdOff + cdSize).arrayBuffer());
+  const dec = new TextDecoder(), ents = {};
+  for (let p = 0, k = 0; k < n; k++) {
+    const method = cd.getUint16(p + 10, true); let csize = cd.getUint32(p + 20, true), usize = cd.getUint32(p + 24, true);
+    const nl = cd.getUint16(p + 28, true), xl = cd.getUint16(p + 30, true), cl = cd.getUint16(p + 32, true);
+    let off = cd.getUint32(p + 42, true);
+    const name = dec.decode(new Uint8Array(cd.buffer, cd.byteOffset + p + 46, nl));
+    let q = p + 46 + nl; const qe = q + xl;
+    while (q < qe) {  // zip64 extra field
+      const id = cd.getUint16(q, true), sz = cd.getUint16(q + 2, true); let r = q + 4;
+      if (id === 1) { if (usize === 0xffffffff) { usize = Number(cd.getBigUint64(r, true)); r += 8; } if (csize === 0xffffffff) { csize = Number(cd.getBigUint64(r, true)); r += 8; } if (off === 0xffffffff) off = Number(cd.getBigUint64(r, true)); }
+      q += 4 + sz;
+    }
+    if (!name.endsWith("/")) ents[name] = { method, csize, usize, off };
+    p += 46 + nl + xl + cl;
+  }
+  async function blob(name, type = "") {
+    const e = ents[name]; if (!e) return null;
+    const h = new DataView(await file.slice(e.off, e.off + 30).arrayBuffer());
+    const start = e.off + 30 + h.getUint16(26, true) + h.getUint16(28, true);
+    const raw = file.slice(start, start + e.csize, type);
+    if (e.method === 0) return raw;
+    if (e.method !== 8 || !("DecompressionStream" in window)) throw new Error("Cannot read " + name);
+    return new Response(raw.stream().pipeThrough(new DecompressionStream("deflate-raw"))).blob().then(b => new Blob([b], { type }));
+  }
+  return { names: Object.keys(ents), size: n => ents[n]?.usize || 0, blob };
+}
+function openDir(files) {
+  const m = {}; for (const f of files) m[(f.webkitRelativePath || f.name).split("/").slice(1).join("/") || f.name] = f;
+  return { names: Object.keys(m), size: n => m[n]?.size || 0, blob: async n => m[n] || null };
+}
+const typeOf = n => n.endsWith(".mp4") ? "video/mp4" : n.endsWith(".jpg") ? "image/jpeg" : n.endsWith(".png") ? "image/png" : "";
+async function url(name) {
+  if (!name) return ""; if (URLS[name]) return URLS[name];
+  const b = await SRC.blob(SRC.base + name, typeOf(name)); return b ? (URLS[name] = URL.createObjectURL(b)) : "";
+}
+function fillMedia(root = document) {  // load images / clips lazily, by name, after the HTML is drawn
+  for (const el of root.querySelectorAll("[data-src]")) { const n = el.dataset.src; el.removeAttribute("data-src"); url(n).then(u => { if (u) el.src = u; }); }
+}
+
+async function start(src) {
+  $("#loadmsg").textContent = "Reading…";
+  try {
+    const mf = src.names.find(n => n.endsWith("review_pack/manifest.json")) || src.names.find(n => n.endsWith("manifest.json"));
+    if (mf) {
+      src.base = mf.slice(0, mf.length - "manifest.json".length);
+      M = JSON.parse(await (await src.blob(mf)).text());
+    } else M = await liteManifest(src);  // an older run, from before the review pack: video, goals and report only
+    SRC = src; MP = null;
+    VIDEO_NAME = src.names.filter(n => n.endsWith(".mp4") && !n.includes("clips/")).sort((a, b) => src.size(b) - src.size(a))[0] || null;
+    KEY = "dst2:" + (M.id || (M.tracks.length + ":" + M.events.length + ":" + (M.events[0]?.t ?? 0)));
+    load(); readCloud(); readFile();
+    $("#match").textContent = `${tn("A")} v ${tn("B")}`;
+    $("#nav").hidden = false; render();
+  } catch (e) { $("#loadmsg").textContent = e.message; }
+}
+async function liteManifest(src) {
+  if (!src.names.some(n => /(positions|possession|summary)\.(csv|txt)$/.test(n) || n.endsWith(".mp4")))
+    throw new Error("This doesn't look like a Deep Scout results file. Choose the results.zip from Kaggle, or the folder you unzipped it into.");
+  src.base = "";
+  const find = n => src.names.find(x => x === n || x.endsWith("/" + n));
+  const text = async n => { const f = find(n); return f ? (await src.blob(f)).text() : null; };
+  const tj = JSON.parse((await text("teams.json")) || "{}");
+  const csv = t => { const [h, ...r] = t.trim().split(/\r?\n/); const k = h.split(","); return r.map(l => Object.fromEntries(l.split(",").map((v, i) => [k[i], v]))); };
+  const g = await text("goals.csv");
+  const events = g && g.trim().includes("\n") ? csv(g).map((r, i) => ({ eid: "g" + i, t: +r.video_s, type: "shot", outcome: "goal", team: r.team, track: null, conf: 1 })) : [];
+  const rep = find("report.png");
+  return { lite: true, id: "lite:" + src.names.length + ":" + (find("summary.txt") || ""), names: tj.names || { A: "Team A", B: "Team B" },
+    colours: tj.colours || { A: "#2f6fdf", B: "#e0602f" }, tracks: [], chains: [], events, report: rep };
+}
+$("#pickzip").onchange = async e => { const f = e.target.files[0]; if (!f) return;
+  try { start(await openZip(f)); } catch (er) { $("#loadmsg").textContent = er.message; } };
+$("#pickdir").onchange = e => start(openDir(e.target.files));
+const drop = $("#drop");
+["dragenter", "dragover"].forEach(k => drop.addEventListener(k, e => { e.preventDefault(); drop.classList.add("over"); }));
+["dragleave", "drop"].forEach(k => drop.addEventListener(k, e => { e.preventDefault(); drop.classList.remove("over"); }));
+drop.addEventListener("drop", async e => { const f = e.dataTransfer.files[0]; if (f) { try { start(await openZip(f)); } catch (er) { $("#loadmsg").textContent = er.message; } } });
 
 /* ---------- lookups ---------- */
-const chainTracks = () => { const m = {}; for (const t of M.tracks) (m[t.chain] ||= []).push(t); return m; };
-function trackChain(id){ const t = M._t ||= Object.fromEntries(M.tracks.map(t => [t.id, t])); return t[id]?.chain; }
-function playerOfTrack(id){ const c = trackChain(id); return c == null ? null : S.chainPlayer[c] || null; }
-function label(pk){ const p = S.players[pk]; if (!p) return ""; return (p.number ? "#" + p.number + " " : "") + (p.name || "Player"); }
-function teamName(t){ return M.names?.[t] || t; }
-function trackName(id){ const pk = playerOfTrack(id); return pk ? label(pk) : (id == null ? "—" : "track " + id); }
+const tn = t => S.teams[t]?.name || M.names?.[t] || t;
+const tc = t => S.teams[t]?.colour || M.colours?.[t] || "#888";
+let _chains = null, _tk = null;
+const chainTracks = () => _chains ||= M.tracks.reduce((m, t) => ((m[t.chain] ||= []).push(t), m), {});
+const trackChain = id => (_tk ||= Object.fromEntries(M.tracks.map(t => [t.id, t.chain])))[id];
+const playerOfTrack = id => { const c = trackChain(id); return c == null ? null : S.chainPlayer[c] || null; };
+const label = pk => { const p = S.players[pk]; return p ? (p.number ? "#" + p.number + " " : "") + (p.name || "Player") : ""; };
+const trackName = id => { const pk = playerOfTrack(id); return pk ? label(pk) : id == null ? "—" : "unknown (track " + id + ")"; };
+const goals = () => M.events.filter(e => e.type === "shot" && e.outcome === "goal");
+const clips = () => M.events.filter(e => e.clip);
+const addedGoals = () => (S.addGoals || []).map((g, i) => ({ eid: "u" + i, t: g.t, half: g.half, type: "shot", outcome: "goal", team: g.team,
+  track: null, to_track: null, conf: 1, added: true, _player: g.player || null }));
+const addedEvents = () => (S.addEvents || []).map((a, i) => ({ eid: "x" + i, t: a.t, type: a.type, outcome: a.type === "pass" ? "complete" : undefined,
+  team: a.team, track: null, to_track: null, conf: 1, added: true, mine: i, duel_kind: a.kind || null, _player: a.player || null }));
+const scoreOf = tm => goals().filter(g => g.team === tm && S.goals[g.eid] !== "no").length + addedGoals().filter(g => g.team === tm).length;
+function mainChains() { return Object.entries(chainTracks()).map(([c, ts]) => ({ c, team: ts[0].team, seen: ts.reduce((a, t) => a + t.seen, 0) }))
+  .filter(k => k.team === "A" || k.team === "B").sort((a, b) => b.seen - a.seen); }
 
-function progress(){
-  if (!M) return;
-  const C = chainTracks(); const ids = Object.keys(C);
-  const tagged = ids.filter(c => S.chainPlayer[c] || S.gone[c]).length;
-  const done = M.events.filter(e => e.clip).filter(e => S.evFix[e.eid]).length, tot = M.events.filter(e => e.clip).length;
-  $("#progress").innerHTML = `Players tagged ${tagged}/${ids.length} · Clips reviewed ${done}/${tot}`;
+/* ---------- what needs the user ---------- */
+function tasks() {
+  const big = mainChains().filter(k => k.seen >= 120);
+  const bigDone = big.filter(k => S.chainPlayer[k.c] || S.gone[k.c]).length;
+  const cl = clips(), clDone = cl.filter(e => S.evFix[e.eid]).length;
+  const gl = goals(), glDone = gl.filter(e => S.goals[e.eid]).length;
+  const players = Object.keys(S.players).length, minsDone = Object.keys(S.players).filter(k => S.minutes[k]).length;
+  return [
+    { id: "teams", title: "Confirm the two teams", why: "Names and kit colours from the run. Fix them if they are wrong.", done: !!S.teams.ok, n: 1, d: S.teams.ok ? 1 : 0, go: "todo" },
+    { id: "goals", title: `Confirm ${gl.length} goal${gl.length === 1 ? "" : "s"}`, why: "Check the scorer and that it really was a goal.", done: glDone === gl.length, n: gl.length, d: glDone, go: "review", f: "goals" },
+    { id: "players", title: `Name the main players (${big.length})`, why: "Everyone the camera followed for 2+ minutes. One tag covers all their pieces.", done: bigDone === big.length, n: big.length, d: bigDone, go: "players" },
+    { id: "clips", title: `Check ${cl.length} clips`, why: "Shots, key actions and the events the program was least sure of.", done: clDone === cl.length, n: cl.length, d: clDone, go: "review" },
+    { id: "mins", title: "Minutes played", why: "Type the real minutes for each player, for correct per-90 numbers.", done: players > 0 && minsDone === players, n: players, d: minsDone, go: "stats" },
+  ];
+}
+function navBadges() {
+  if (!M) return; const T = Object.fromEntries(tasks().map(t => [t.id, t]));
+  const left = t => M.lite ? 0 : Math.max(0, t.n - t.d);
+  const items = [["todo", "Needs you", M.lite ? 0 : tasks().filter(t => !t.done).length], ["lineup", "Lineups", 0], ["players", "Players", left(T.players)], ["review", "Clips", left(T.clips) + left(T.goals)],
+    ["watch", "Match video", 0], ["maps", "Maps", 0], ["stats", "Stats & export", 0]];
+  $("#nav").innerHTML = items.map(([k, h, n]) => `<button data-t="${k}" class="${tab === k ? "on" : ""}">${h}${n ? `<span class="n">${n}</span>` : ""}</button>`).join("");
+}
+$("#nav").addEventListener("click", e => { const b = e.target.closest("button"); if (b) { tab = b.dataset.t; render(); } });
+
+function renderLite() {
+  $("#app").innerHTML = `<h2 style="font-size:30px;margin:0 0 6px">${esc(tn("A"))} v ${esc(tn("B"))}</h2>
+  <div class="task" style="grid-template-columns:minmax(0,1fr);border-color:#7a6320"><div><h3>This results file is from an older run</h3>
+  <p>It was made before the review pack existed, so there are no player photos, clips or events to tag yet. You can watch the match video and see the goals.
+  To get everything, re-import the analyse notebook on Kaggle and run the match again: the new results.zip opens here with all of it.</p></div></div>
+  ${M.report ? `<img data-full="${esc(M.report)}" alt="Match report" style="width:100%;max-width:900px;margin-top:16px;border-radius:12px;background:#fff">` : ""}`;
+  const im = $("[data-full]"); if (im) SRC.blob(im.dataset.full, "image/png").then(b => { if (b) im.src = URL.createObjectURL(b); });
+}
+function renderTodo() {
+  if (M.lite) return renderLite();
+  const T = tasks(), done = T.filter(t => t.done).length;
+  const ev = M.events, cnt = (ty, tm) => ev.filter(e => e.type === ty && e.team === tm).length;
+  $("#app").innerHTML = `
+  <h2 style="font-size:30px;margin:0 0 6px">${esc(tn("A"))} v ${esc(tn("B"))}</h2>
+  <p class="hint">${done === T.length ? "All done. Export the stats on the last tab." : `${T.length - done} thing${T.length - done === 1 ? "" : "s"} need you. Everything else was counted automatically.`}</p>
+  <div class="kpis">${[["Goals", scoreOf("A") + " – " + scoreOf("B")],
+    ["Passes", cnt("pass", "A") + " – " + cnt("pass", "B")], ["Shots", cnt("shot", "A") + " – " + cnt("shot", "B")],
+    ["People to tag", mainChains().filter(k => k.seen >= 120).length], ["Clips", clips().length]].map(([h, v]) => `<div class="kpi"><span class="mute small">${h}</span><b>${esc(v)}</b></div>`).join("")}</div>
+  <div class="todo">${T.map((t, i) => `<div class="task ${t.done ? "ok" : ""}"><div class="dot">${t.done ? "✓" : i + 1}</div>
+    <div><h3>${esc(t.title)}</h3><p>${esc(t.why)}</p>${t.id === "teams" ? teamForm() : `<div class="meter"><i style="width:${t.n ? Math.round(t.d / t.n * 100) : 100}%"></i></div><p class="small">${t.d} of ${t.n} done</p>`}</div>
+    ${t.id === "teams" ? `<button class="btn ${t.done ? "" : "go"}" id="teamsok">${t.done ? "Confirmed" : "Confirm"}</button>` : `<button class="btn ${t.done ? "" : "go"}" data-go="${t.go}" data-f="${t.f || ""}">${t.done ? "Open" : "Start"}</button>`}</div>`).join("")}</div>`;
+  $("#app").querySelectorAll("[data-go]").forEach(b => b.onclick = () => { tab = b.dataset.go; if (b.dataset.f) F.ev = b.dataset.f; render(); });
+  fillMedia();
+  $("#app").querySelectorAll("[data-kit]").forEach(b => b.onclick = () => { $("#tc" + b.dataset.kit).value = M.kit[b.dataset.kit]; });
+  const sw = $("#swap"); if (sw) sw.onclick = () => { const a = $("#tnA").value, c = $("#tcA").value; $("#tnA").value = $("#tnB").value; $("#tcA").value = $("#tcB").value; $("#tnB").value = a; $("#tcB").value = c; };
+  $("#teamsok").onclick = () => { for (const t of ["A", "B"]) S.teams[t] = { name: $("#tn" + t).value.trim() || tn(t), colour: $("#tc" + t).value }; S.teams.ok = 1; save(); render(); };
+}
+const teamForm = () => `<p class="small" style="margin-top:6px">The program split the players into the two biggest shirt-colour groups, A and B. Check the photos, then give each group its real name and kit colour.</p>
+  <div class="teams" style="margin-top:10px">${["A", "B"].map(t => `<div class="kit">
+    <div class="pics" style="height:96px">${(M.team_photos?.[t] || []).map(n => `<img data-src="${esc("crops/" + n)}" alt="">`).join("") || '<span class="mute small">no photos</span>'}</div>
+    <div class="row" style="margin:8px 0 0"><input type="color" id="tc${t}" value="${esc(tc(t))}" aria-label="Kit colour" style="width:46px;height:40px;padding:2px;border-radius:8px;border:1px solid var(--line);background:none">
+    <input type="text" id="tn${t}" value="${esc(tn(t))}" aria-label="Team ${t} name" placeholder="Team name" style="flex:1">
+    ${M.kit?.[t] ? `<button type="button" class="btn small" data-kit="${t}" title="Use the colour measured from the photos">Kit colour</button>` : ""}</div></div>`).join("")}</div>
+  ${(M.team_photos?.other || []).length ? `<p class="small" style="margin:10px 0 4px">Not in either team (referees, keepers, staff):</p><div class="pics" style="height:72px;max-width:420px">${M.team_photos.other.map(n => `<img data-src="${esc("crops/" + n)}" alt="">`).join("")}</div>` : ""}
+  <div class="row" style="margin:10px 0 0"><button type="button" class="btn small" id="swap">Swap A and B names</button></div>`;
+
+/* ---------- small in-page dialog (the app runs where prompt() is blocked) ---------- */
+function ask(title, fields) {
+  return new Promise(res => {
+    const d = $("#dlg"); d.hidden = false;
+    d.innerHTML = `<form class="box"><h3 style="margin:0 0 6px">${esc(title)}</h3>${fields.map(f => `<label for="f_${f.k}">${esc(f.label)}</label><input type="text" id="f_${f.k}" value="${esc(f.v || "")}">`).join("")}
+      <div class="row" style="margin:16px 0 0;justify-content:flex-end"><button type="button" class="btn" id="dx">Cancel</button><button class="btn go">Save</button></div></form>`;
+    const fin = v => { d.hidden = true; d.innerHTML = ""; res(v); };
+    $("#dx").onclick = () => fin(null);
+    d.querySelector("form").onsubmit = e => { e.preventDefault(); fin(Object.fromEntries(fields.map(f => [f.k, $("#f_" + f.k).value.trim()]))); };
+    d.querySelector("input")?.focus();
+  });
+}
+function goalDialog(t) {
+  return new Promise(res => {
+    const d = $("#dlg"); d.hidden = false;
+    const pl = tm => Object.entries(S.players).filter(([, p]) => p.team === tm).map(([k]) => `<option value="${k}">${esc(label(k))}</option>`).join("");
+    d.innerHTML = `<form class="box"><h3 style="margin:0 0 6px">Goal at ${mmss(t)}</h3>
+      <label for="gteam">Scored by</label><select id="gteam" style="width:100%"><option value="A">${esc(tn("A"))}</option><option value="B">${esc(tn("B"))}</option></select>
+      <label for="gpl">Scorer (tag players first to see names)</label><select id="gpl" style="width:100%"></select>
+      <div class="row" style="margin:16px 0 0;justify-content:flex-end"><button type="button" class="btn" id="dx">Cancel</button><button class="btn go">Add goal</button></div></form>`;
+    const fill = () => { $("#gpl").innerHTML = `<option value="">Not sure</option>` + pl($("#gteam").value); };
+    fill(); $("#gteam").onchange = fill;
+    const fin = v => { d.hidden = true; d.innerHTML = ""; res(v); };
+    $("#dx").onclick = () => fin(null);
+    d.querySelector("form").onsubmit = e => { e.preventDefault();
+      fin({ t: +t.toFixed(1), team: $("#gteam").value, player: $("#gpl").value || null }); };
+  });
+}
+async function newPlayer(team) {
+  const r = await ask(`New ${tn(team)} player`, [{ k: "name", label: "Name" }, { k: "number", label: "Shirt number" }]); if (!r) return null;
+  const pk = "p" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+  S.players[pk] = { name: r.name, number: r.number, team }; return pk;
 }
 
-/* ---------- 1. players ---------- */
-function newPlayer(team){
-  const name = prompt("Player name (you can leave it blank)") ?? null; if (name === null) return null;
-  const number = prompt("Shirt number (optional)") || "";
-  const pk = "p" + Date.now().toString(36) + Math.random().toString(36).slice(2,5);
-  S.players[pk] = { name: name.trim(), number: number.trim(), team }; return pk;
+
+/* ---------- lineups: formation, starting XI, bench and shirt numbers -> players + suggestions for who is who ---------- */
+const FORMATIONS = ["4-4-2", "4-3-3", "4-2-3-1", "4-1-4-1", "4-4-1-1", "4-3-1-2", "4-1-2-1-2", "3-5-2", "3-4-3", "3-4-2-1", "5-3-2", "5-4-1"];
+function slotNames(f) {
+  const L = f.split("-").map(Number), out = ["GK"];
+  L.forEach((k, i) => { const first = i === 0, last = i === L.length - 1, dm = i === 1 && L.length >= 4, am = i === L.length - 2 && L.length >= 4;
+    let n = first ? { 3: ["LCB", "CB", "RCB"], 4: ["LB", "LCB", "RCB", "RB"], 5: ["LWB", "LCB", "CB", "RCB", "RWB"] }[k]
+      : last ? { 1: ["ST"], 2: ["LS", "RS"], 3: ["LW", "ST", "RW"] }[k]
+      : { 1: [am ? "CAM" : dm ? "DM" : "CM"], 2: am ? ["LAM", "RAM"] : dm ? ["LDM", "RDM"] : ["LCM", "RCM"], 3: am ? ["LW", "CAM", "RW"] : ["LCM", "CM", "RCM"],
+          4: ["LM", "LCM", "RCM", "RM"], 5: ["LWB", "LCM", "CM", "RCM", "RWB"] }[k];
+    out.push(...(n || Array.from({ length: k }, (_, j) => "P" + (j + 1)))); });
+  return out;
 }
-function renderPlayers(){
+function slotXY(f) {  // pitch spots, team attacking left -> right (x 0..1 along, y 0..1 across, small y = left side)
+  const L = f.split("-").map(Number), out = [[0.05, 0.5]];
+  L.forEach((k, i) => { for (let j = 0; j < k; j++) out.push([0.2 + 0.7 * (L.length === 1 ? 0.5 : i / (L.length - 1)), (j + 1) / (k + 1)]); });
+  return out;
+}
+const blankTeamLineup = () => ({ formation: "4-3-3", xi: Array.from({ length: 11 }, () => ({ number: "", name: "" })), bench: Array.from({ length: 9 }, () => ({ number: "", name: "" })) });
+function lineupOf(t) {  // your saved lineup, or the one the video run brought (manifest.lineup), or empty
+  const src = S.lineup?.[t] || M.lineup?.[t] || blankTeamLineup();
+  const l = JSON.parse(JSON.stringify(src));
+  l.formation = FORMATIONS.includes(l.formation) ? l.formation : "4-3-3";
+  l.xi = Array.from({ length: 11 }, (_, i) => Object.assign({ number: "", name: "" }, l.xi?.[i]));
+  l.bench = (l.bench || []).map(b => Object.assign({ number: "", name: "" }, b)); while (l.bench.length < 9) l.bench.push({ number: "", name: "" });
+  return l;
+}
+function renderLineup() {
+  const L = { A: lineupOf("A"), B: lineupOf("B") };
+  const row = (t, kind, i, p, pos) => `<div class="row" style="margin:0 0 6px;flex-wrap:nowrap"><span class="mute small" style="width:42px">${esc(pos)}</span>
+    <input type="text" inputmode="numeric" data-t="${t}" data-k="${kind}" data-i="${i}" data-f="number" value="${esc(p.number)}" placeholder="No." aria-label="${esc(pos)} shirt number" style="width:58px">
+    <input type="text" data-t="${t}" data-k="${kind}" data-i="${i}" data-f="name" value="${esc(p.name)}" placeholder="Name" aria-label="${esc(pos)} name" style="flex:1"></div>`;
+  const mini = t => { const f = L[t].formation, xy = slotXY(f), nm = slotNames(f);
+    return `<div class="pitch" style="margin:10px 0;box-shadow:none">${xy.map(([x, y], i) => { const p = L[t].xi[i];
+      return `<span style="position:absolute;left:${x * 100}%;top:${y * 100}%;transform:translate(-50%,-50%);text-align:center;font-size:12px;line-height:1.1">
+        <b style="display:inline-grid;place-items:center;width:28px;height:28px;border-radius:50%;background:${esc(tc(t))};color:#000;border:2px solid #fff">${esc(p.number || "·")}</b><br>${esc(p.name ? p.name.split(" ").slice(-1)[0] : nm[i])}</span>`; }).join("")}</div>`; };
+  $("#app").innerHTML = `
+  <p class="hint">Type each team's formation, starting eleven and bench with shirt numbers. Paste works too: one player per line, number then name, goalkeeper first, the eleven starters in formation order, then the bench. <b>Save lineups</b> adds everyone as players, so naming the cards is a pick from a list. <b>Suggest who is who</b> then matches the tracks to the starters by where they stood at kick-off (their formation spots), and after that by where they played. Once a track has a name, every action the tracker gave that track counts for that player.</p>
+  <div class="row"><button class="btn go" id="lusave">Save lineups</button><button class="btn" id="lusug">Suggest who is who</button><button class="btn" id="luexp">Save lineup file for the video run</button><label class="btn">Load lineup file<input type="file" id="luimp" accept=".json" hidden></label><span id="lumsg" class="mute small"></span></div>
+  ${M.lineup && !S.lineup ? `<p class="small" style="color:var(--warn)">Filled in from the lineup the video run brought. Check it and press Save lineups.</p>` : ""}
+  <div class="teams">${["A", "B"].map(t => { const nm = slotNames(L[t].formation);
+    return `<div class="kit"><div class="row" style="margin:0 0 8px"><span class="chip" style="background:${esc(tc(t))}"></span><b style="flex:1">${esc(tn(t))}</b>
+      <select data-form="${t}" aria-label="${esc(tn(t))} formation">${FORMATIONS.map(f => `<option ${f === L[t].formation ? "selected" : ""}>${f}</option>`).join("")}</select></div>
+      ${mini(t)}
+      <details><summary class="small mute" style="cursor:pointer;margin-bottom:8px">Paste a list instead</summary><textarea data-paste="${t}" rows="6" style="width:100%;background:#0a110e;color:inherit;border:1px solid var(--line);border-radius:8px;padding:8px" placeholder="23 Emiliano Martinez&#10;26 Nahuel Molina&#10;…"></textarea>
+        <button class="btn small" data-dopaste="${t}">Fill from the list</button></details>
+      <p class="small" style="margin:10px 0 6px"><b>Starting eleven</b></p>${L[t].xi.map((p, i) => row(t, "xi", i, p, nm[i])).join("")}
+      <p class="small" style="margin:12px 0 6px"><b>Bench</b></p>${L[t].bench.map((p, i) => row(t, "bench", i, p, "SUB")).join("")}
+      <button class="btn small" data-addb="${t}">+ Bench player</button></div>`; }).join("")}</div>
+  <div id="lusugs"></div>`;
+  const collect = () => { $("#app").querySelectorAll("input[data-t]").forEach(i => { const d = i.dataset; L[d.t][d.k][+d.i][d.f] = i.value.trim(); }); };
+  $("#app").querySelectorAll("[data-form]").forEach(sl => sl.onchange = () => { collect(); L[sl.dataset.form].formation = sl.value; S.lineup = Object.assign(S.lineup || {}, { [sl.dataset.form]: L[sl.dataset.form] }); save(); renderLineup(); });
+  $("#app").querySelectorAll("[data-addb]").forEach(b => b.onclick = () => { collect(); const t = b.dataset.addb; L[t].bench.push({ number: "", name: "" }); S.lineup = Object.assign(S.lineup || {}, L); save(); renderLineup(); });
+  $("#app").querySelectorAll("[data-dopaste]").forEach(b => b.onclick = () => { collect(); const t = b.dataset.dopaste;
+    const lines = $(`[data-paste="${t}"]`).value.split(/\r?\n/).map(x => x.trim()).filter(Boolean).map(x => { const m = x.match(/^#?(\d{1,3})[\s.,:\-–)]+(.+)$/) || x.match(/^(.+?)[\s,]+#?(\d{1,3})$/);
+      return m ? (/^\d/.test(m[1]) ? { number: m[1], name: m[2].trim() } : { number: m[2], name: m[1].trim() }) : { number: "", name: x }; });
+    if (!lines.length) return toast("Paste one player per line first");
+    L[t].xi = Array.from({ length: 11 }, (_, i) => lines[i] || { number: "", name: "" }); L[t].bench = lines.slice(11);
+    while (L[t].bench.length < 9) L[t].bench.push({ number: "", name: "" });
+    S.lineup = Object.assign(S.lineup || {}, L); save(); renderLineup(); toast(`${Math.min(11, lines.length)} starters and ${Math.max(0, lines.length - 11)} on the bench`); });
+  $("#lusave").onclick = () => { collect(); const n = syncLineup(L); render(); toast(n ? `Lineups saved: ${n} players ready to pick` : "Lineups saved"); };
+  $("#lusug").onclick = async () => { collect(); syncLineup(L); $("#lumsg").textContent = "Reading positions…"; const r = await suggestFromLineup(); $("#lumsg").textContent = "";
+    if (tab === "lineup") { renderLineup(); showSugs(r); } };
+  $("#luexp").onclick = () => { collect(); syncLineup(L); const base = `${tn("A")} v ${tn("B")}`.replace(/[^\w .-]+/g, "");
+    saveFile(`${base} - lineup.json`, JSON.stringify({ version: 1, match: KEY, teams: { A: { name: tn("A"), ...L.A }, B: { name: tn("B"), ...L.B } } }, null, 1)); };
+  $("#luimp").onchange = async e => { const f = e.target.files[0]; if (!f) return; try { const d = JSON.parse(await f.text()), T = d.teams || d;
+      const l = {}; for (const t of ["A", "B"]) if (T[t]) l[t] = { formation: T[t].formation, xi: T[t].xi || [], bench: T[t].bench || [] };
+      S.lineup = Object.assign(S.lineup || {}, l); save(); renderLineup(); toast("Lineup file loaded. Check it and press Save lineups"); } catch (er) { toast("That isn't a lineup file"); } };
+  if (Object.keys(S.sug || {}).length) showSugs(null);
+}
+function syncLineup(L) {  // every named or numbered player in the lineup becomes (or updates) a player you can pick
+  let n = 0;
+  for (const t of ["A", "B"]) {
+    const nm = slotNames(L[t].formation);
+    const all = L[t].xi.map((p, i) => ({ p, pos: nm[i], start: true })).concat(L[t].bench.map(p => ({ p, pos: "SUB", start: false })));
+    for (const { p, pos, start } of all) { if (!p.name && !p.number) { delete p.pk; continue; }
+      let pk = p.pk && S.players[p.pk]?.team === t ? p.pk : null;
+      pk ||= Object.keys(S.players).find(k => S.players[k].team === t && ((p.number && S.players[k].number === p.number) || (p.name && S.players[k].name?.toLowerCase() === p.name.toLowerCase())));
+      if (!pk) pk = "p" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+      S.players[pk] = Object.assign(S.players[pk] || { team: t }, { name: p.name || S.players[pk]?.name || "", number: p.number || S.players[pk]?.number || "", pos, starter: start });
+      p.pk = pk; n++; }
+    L[t].bench = L[t].bench.filter((b, i) => b.name || b.number || i < 9);
+  }
+  S.lineup = { A: L.A, B: L.B }; save(); return n;
+}
+async function suggestFromLineup() {
+  // 1) a shirt number the video run read for a track (chain.number), if any, wins
+  // 2) the starting eleven are matched to tracks by where they stood in the first 30 s after kick-off (the formation shape),
+  //    then any spot still open by average position over the match. The tracker then carries each name through the match:
+  //    naming a track credits every action in it.
+  const out = {};
+  const C = chainTracks(), D = await mapData().catch(() => ({ none: true }));
+  const z = arr => { const m = [0, 1].map(d => arr.reduce((a, v) => a + v[d], 0) / arr.length), sd = [0, 1].map(d => Math.sqrt(arr.reduce((a, v) => a + (v[d] - m[d]) ** 2, 0) / arr.length) || 1);
+    return arr.map(v => [(v[0] - m[0]) / sd[0], (v[1] - m[1]) / sd[1]]); };
+  const match = (cand, spots) => {  // best one-to-one match by swaps; tries the pitch both ways round (left/right can be mirrored)
+    let best = null;
+    for (const flip of [false, true]) {
+      const A = z(cand.map(c => [c.x, flip ? 1 - c.y : c.y])), B = z(spots.map(s => s.xy));
+      const cost = (i, j) => j < 0 || j >= B.length ? 0 : (A[i][0] - B[j][0]) ** 2 + (A[i][1] - B[j][1]) ** 2;
+      const asg = cand.map((_, i) => i);
+      for (let it = 0, better = true; better && it < 300; it++) { better = false;
+        for (let i = 0; i < asg.length; i++) for (let j = i + 1; j < asg.length; j++) if (cost(i, asg[j]) + cost(j, asg[i]) < cost(i, asg[i]) + cost(j, asg[j]) - 1e-9) { [asg[i], asg[j]] = [asg[j], asg[i]]; better = true; } }
+      const tot = asg.reduce((a, j, i) => a + cost(i, j), 0);
+      if (!best || tot < best.tot) best = { tot, asg };
+    }
+    return best.asg;
+  };
+  for (const t of ["A", "B"]) {
+    const l = S.lineup?.[t]; if (!l) continue;
+    const xy = slotXY(l.formation), nm = slotNames(l.formation);
+    const byNum = Object.fromEntries(Object.entries(S.players).filter(([, p]) => p.team === t && p.number).map(([k, p]) => [String(p.number), k]));
+    const free = mainChains().filter(k => k.team === t && !S.chainPlayer[k.c] && !S.gone[k.c]);
+    for (const k of free) { const num = (M.chains.find(x => String(x.id) === k.c) || {}).number;
+      if (num != null && byNum[String(num)]) out[k.c] = { pk: byNum[String(num)], why: "shirt number read from the video" }; }
+    if (D.none) continue;
+    const named = new Set([...Object.values(S.chainPlayer), ...Object.values(out).map(o => o.pk)]);
+    let spots = l.xi.map((p, i) => ({ pk: p.pk, xy: xy[i], pos: nm[i] })).filter(s => s.pk && S.players[s.pk] && !named.has(s.pk));
+    const sums = k => { const r = { kx: 0, ky: 0, kn: 0, sx: 0, sy: 0, n: 0 };
+      for (const tr of C[k.c] || []) { const d = D.tracks[String(tr.id)]; if (d) for (const f in r) r[f] += d[f] || 0; } return r; };
+    const pool = free.filter(k => !out[k.c]).slice(0, 40).map(k => ({ k, r: sums(k) }));
+    for (const [pass, why] of [["kick-off", "stood in the %s spot at kick-off"], ["match", "played in the %s area"]]) {
+      if (!spots.length) break;
+      const cand = pool.filter(c => !out[c.k.c] && (pass === "kick-off" ? c.r.kn >= 10 : c.r.n > 50))
+        .map(c => pass === "kick-off" ? { c: c.k.c, x: c.r.kx / c.r.kn / PL, y: c.r.ky / c.r.kn / PW, seen: c.k.seen } : { c: c.k.c, x: c.r.sx / c.r.n / PL, y: c.r.sy / c.r.n / PW, seen: c.k.seen })
+        .sort((a, b) => b.seen - a.seen).slice(0, spots.length);
+      if (cand.length < Math.min(3, spots.length)) continue;
+      const asg = match(cand, spots), used = new Set();
+      cand.forEach((c, i) => { const sp = spots[asg[i]]; if (sp) { out[c.c] = { pk: sp.pk, why: why.replace("%s", sp.pos) }; used.add(sp.pk); } });
+      spots = spots.filter(s => !used.has(s.pk));
+    }
+  }
+  S.sug = out; save();
+  return Object.keys(out).length;
+}
+function showSugs(count) {
+  const box = $("#lusugs"); if (!box) return;
+  const list = Object.entries(S.sug || {}).filter(([c, s]) => S.players[s.pk] && !S.chainPlayer[c] && !S.gone[c]);
+  if (!list.length) { box.innerHTML = count === 0 ? '<p class="mute" style="margin-top:16px">No suggestions: save a lineup first, and the results file needs positions.csv.</p>' : ""; return; }
+  const crops = c => ((M.chains.find(x => String(x.id) === c) || {}).crops || []).slice(0, 4);
+  box.innerHTML = `<h3 style="margin:22px 0 4px">Suggested: who is who</h3><p class="hint">A starting point from where each track played, not a certainty. Check the photos. Mirror-image mix-ups (left back and right back swapped) are the most common miss.</p>
+    <div class="row"><button class="btn go" id="suall">Accept all ${list.length}</button></div>
+    <div class="grid">${list.map(([c, sg]) => `<div class="card" data-c="${esc(c)}"><div class="pics">${crops(c).map(n => `<img data-src="${esc("crops/" + n)}" alt="">`).join("") || '<span class="mute small">no photo</span>'}</div>
+      <div class="who"><span class="chip" style="background:${esc(tc(S.players[sg.pk].team))}"></span>${esc(label(sg.pk))} <span class="mute small">${esc(S.players[sg.pk].pos || "")}</span></div>
+      <div class="mute small">track ${esc(c)} · ${esc(sg.why)}</div><div class="row" style="margin:8px 0 0"><button class="btn small go sa">Accept</button><button class="btn small sx">Not him</button></div></div>`).join("")}</div>`;
+  fillMedia(box);
+  $("#suall").onclick = () => { for (const [c, sg] of list) { S.chainPlayer[c] = sg.pk; delete S.gone[c]; } save(); showSugs(null); toast(`${list.length} tracks named`); };
+  box.querySelectorAll(".card").forEach(el => { const c = el.dataset.c;
+    el.querySelector(".sa").onclick = () => { S.chainPlayer[c] = S.sug[c].pk; delete S.gone[c]; save(); showSugs(null); };
+    el.querySelector(".sx").onclick = () => { delete S.sug[c]; save(); showSugs(null); }; });
+}
+
+/* ---------- players ---------- */
+function renderPlayers() {
+  if (M.lite) { $("#app").innerHTML = '<p class="hint">No player photos in this older results file. Run the match again with the re-imported notebook.</p>'; return; }
   const C = chainTracks();
-  const cards = Object.entries(C).map(([c, ts]) => {
-    const team = ts[0].team, seen = ts.reduce((a, t) => a + t.seen, 0);
-    const nev = M.events.filter(e => ts.some(t => t.id === e.track)).length;
-    return { c, ts, team, seen, nev, crops: (M.chains.find(x => String(x.id) === c) || {}).crops || [] };
-  }).filter(k => filt.team === "all" || k.team === filt.team)
-    .filter(k => filt.show === "all" || (filt.show === "untagged" ? !(S.chainPlayer[k.c] || S.gone[k.c]) : !!S.chainPlayer[k.c]))
-    .sort((a, b) => (a.team > b.team) - (a.team < b.team) || b.seen - a.seen);
-  const opts = team => `<option value="">Assign to…</option><option value="__new">+ New player</option>` +
+  const cards = Object.entries(C).map(([c, ts]) => ({ c, ts, team: ts[0].team, seen: ts.reduce((a, t) => a + t.seen, 0),
+      nev: M.events.filter(e => ts.some(t => t.id === e.track)).length, crops: (M.chains.find(x => String(x.id) === c) || {}).crops || [] }))
+    .filter(k => F.team === "all" || k.team === F.team)
+    .filter(k => F.show === "all" || (F.show === "untagged" ? !(S.chainPlayer[k.c] || S.gone[k.c]) : !!S.chainPlayer[k.c]))
+    .sort((a, b) => b.seen - a.seen);
+  const opts = team => `<option value="">Who is this?</option><option value="__new">+ New player</option>` +
     Object.entries(S.players).filter(([, p]) => p.team === team).sort((a, b) => (+a[1].number || 99) - (+b[1].number || 99))
       .map(([k]) => `<option value="${k}">${esc(label(k))}</option>`).join("");
   $("#app").innerHTML = `
-  <p class="hint">Each card is one person the tracker followed (pieces already joined where it was sure). Give each a player — or mark referees, staff and fans as <b>Not a player</b>. Tick several cards and press <b>Same player</b> to join them in one go. Biggest cards first.</p>
-  <div class="row">
-    <select id="fteam"><option value="all">Both teams</option><option value="A">${esc(teamName("A"))}</option><option value="B">${esc(teamName("B"))}</option><option value="other">Other</option></select>
+  ${Object.keys(S.sug || {}).length ? "" : `<p class="hint">Tip: enter the lineups on the <b>Lineups</b> tab and the app will suggest who each card is.</p>`}
+  <p class="hint">Each card is one person the tracker followed, biggest first. Pick who it is — or <b>Not a player</b> for referees, staff and fans. Tick several cards and press <b>Same player</b> to tag them together.</p>
+  <div class="row"><select id="fteam"><option value="all">Both teams</option><option value="A">${esc(tn("A"))}</option><option value="B">${esc(tn("B"))}</option><option value="other">Other</option></select>
     <select id="fshow"><option value="untagged">Not tagged yet</option><option value="tagged">Tagged</option><option value="all">All</option></select>
-    <button class="btn" id="merge">Same player (${sel.size})</button>
-    <button class="btn" id="clearsel">Clear ticks</button>
-    <span class="pill">${cards.length} shown</span>
-  </div>
-  <div class="grid">${cards.slice(0, 300).map(k => {
-    const pk = S.chainPlayer[k.c];
-    return `<div class="card ${pk ? "done" : ""} ${S.gone[k.c] ? "gone" : ""} ${sel.has(k.c) ? "sel" : ""}" data-c="${k.c}" data-team="${k.team}">
-      <input type="checkbox" class="tick" ${sel.has(k.c) ? "checked" : ""}>
-      <div class="pics">${k.crops.map(n => `<img loading="lazy" src="${url(n)}" alt="">`).join("") || '<span class="meta">no photo</span>'}</div>
-      <div class="who"><span class="chip" style="background:${M.colours?.[k.team] || "#888"}"></span>${pk ? esc(label(pk)) : S.gone[k.c] ? "Not a player" : "Untagged"}</div>
-      <div class="meta">${esc(teamName(k.team))} · seen ${(k.seen / 60).toFixed(1)} min · ${k.nev} on-ball actions · ${k.ts.length} piece${k.ts.length > 1 ? "s" : ""}</div>
-      <div class="ctl" style="margin-top:8px"><select class="as">${opts(k.team)}</select>
-        <button class="btn gone">${S.gone[k.c] ? "Undo" : "Not a player"}</button></div></div>`; }).join("")}</div>`;
-  $("#fteam").value = filt.team; $("#fshow").value = filt.show;
-  $("#fteam").onchange = e => { filt.team = e.target.value; render(); };
-  $("#fshow").onchange = e => { filt.show = e.target.value; render(); };
-  $("#clearsel").onclick = () => { sel.clear(); render(); };
-  $("#merge").onclick = () => {
-    if (sel.size < 2) { alert("Tick two or more cards first."); return; }
+    <button class="btn" id="merge">Same player (${sel.size})</button><span class="mute small">${cards.length} shown</span></div>
+  <div class="grid">${cards.slice(0, 240).map(k => { const pk = S.chainPlayer[k.c];
+    return `<div class="card ${pk ? "done" : ""} ${S.gone[k.c] ? "gone" : ""} ${sel.has(k.c) ? "sel" : ""}" data-c="${k.c}" data-team="${esc(k.team)}">
+      <input type="checkbox" class="tick" aria-label="Select" ${sel.has(k.c) ? "checked" : ""}>
+      <div class="pics">${k.crops.map(n => `<img data-src="${esc("crops/" + n)}" alt="">`).join("") || '<span class="mute small">no photo</span>'}</div>
+      <div class="who"><span class="chip" style="background:${esc(tc(k.team))}"></span>${pk ? esc(label(pk)) : S.gone[k.c] ? "Not a player" : "Untagged"}</div>
+      <div class="mute small">${esc(tn(k.team))} · seen ${(k.seen / 60).toFixed(1)} min · ${k.nev} on-ball actions</div>
+      ${!pk && !S.gone[k.c] && S.sug?.[k.c] && S.players[S.sug[k.c].pk] ? `<div class="row" style="margin:8px 0 0"><span class="small">Suggested: <b>${esc(label(S.sug[k.c].pk))}</b>${S.players[S.sug[k.c].pk].pos ? " (" + esc(S.players[S.sug[k.c].pk].pos) + ")" : ""} <span class="mute">· ${esc(S.sug[k.c].why)}</span></span><button class="btn small go acc">Accept</button></div>` : ""}
+      <div class="row" style="margin:8px 0 0"><select class="as" style="flex:1">${opts(k.team)}</select><button class="btn gone">${S.gone[k.c] ? "Undo" : "Not a player"}</button></div></div>`; }).join("")}</div>`;
+  fillMedia();
+  $("#fteam").value = F.team; $("#fshow").value = F.show;
+  $("#fteam").onchange = e => { F.team = e.target.value; render(); };
+  $("#fshow").onchange = e => { F.show = e.target.value; render(); };
+  $("#merge").onclick = async () => {
+    if (sel.size < 2) return toast("Tick two or more cards first");
     const cs = [...sel]; const team = $(`.card[data-c="${cs[0]}"]`)?.dataset.team || "A";
-    let pk = cs.map(c => S.chainPlayer[c]).find(Boolean) || newPlayer(team); if (!pk) return;
+    const pk = cs.map(c => S.chainPlayer[c]).find(Boolean) || await newPlayer(team); if (!pk) return;
     cs.forEach(c => { S.chainPlayer[c] = pk; delete S.gone[c]; }); sel.clear(); save(); render();
   };
-  $("#app").querySelectorAll(".card").forEach(el => {
-    const c = el.dataset.c;
+  $("#app").querySelectorAll(".card").forEach(el => { const c = el.dataset.c;
     el.querySelector(".tick").onchange = e => { e.target.checked ? sel.add(c) : sel.delete(c); el.classList.toggle("sel", e.target.checked); $("#merge").textContent = `Same player (${sel.size})`; };
-    el.querySelector(".as").onchange = e => { let v = e.target.value; if (!v) return;
-      if (v === "__new") { v = newPlayer(el.dataset.team); if (!v) { e.target.value = ""; return; } }
+    el.querySelector(".as").onchange = async e => { let v = e.target.value; if (!v) return;
+      if (v === "__new") v = await newPlayer(el.dataset.team); if (!v) { e.target.value = ""; return; }
       S.chainPlayer[c] = v; delete S.gone[c]; save(); render(); };
-    el.querySelector(".gone").onclick = () => { if (S.gone[c]) delete S.gone[c]; else { S.gone[c] = 1; delete S.chainPlayer[c]; } save(); render(); };
+    const acc = el.querySelector(".acc"); if (acc) acc.onclick = () => { S.chainPlayer[c] = S.sug[c].pk; delete S.gone[c]; save(); render(); };
+    el.querySelector(".gone").onclick = () => { S.gone[c] ? delete S.gone[c] : (S.gone[c] = 1, delete S.chainPlayer[c]); save(); render(); };
   });
 }
 
-/* ---------- 2. review ---------- */
+/* ---------- clips ---------- */
+const KINDS = ["tackle", "ground duel", "aerial duel", "contested ball (50-50)"];
+const WON_BALL = ["tackle/duel won", "interception", "recovery", "save/block"];
+const clipWin = e => e && e.clip_from != null ? [-e.clip_from, e.clip_to] : WON_BALL.includes(e?.type) ? [1.5, 2] : [1.5, 2];  // older results: every clip ran 1.5 s before to 2 s after
+const kindOf = (e, f) => (f && f.kind) || e.duel_kind || "";
 const TYPES = ["pass", "shot", "tackle/duel won", "interception", "recovery", "progressive carry", "save/block", "throw-in", "corner", "clearance", "foul", "dribble"];
-function renderReview(){
-  let evs = M.events.filter(e => e.clip);
-  if (filt.ev === "doubtful") evs = evs.filter(e => !S.evFix[e.eid]);
+function renderReview() {
+  if (M.lite) { $("#app").innerHTML = '<p class="hint">No clips in this older results file. Run the match again with the re-imported notebook.</p>'; return; }
+  let evs = clips();
+  if (F.ev === "goals") evs = goals().filter(e => e.clip);
+  else if (F.ev === "todo") evs = evs.filter(e => !S.evFix[e.eid]);
   const playersOf = team => Object.entries(S.players).filter(([, p]) => p.team === team);
   $("#app").innerHTML = `
-  <p class="hint">Short clips of every shot, key action and the events the program was least sure of. Mark each one: correct, not an event, or fix its type / player. Only these need you — everything else is counted automatically.</p>
-  <div class="row"><select id="fev"><option value="doubtful">Not reviewed yet</option><option value="all">All clips</option></select><span class="pill">${evs.length} shown</span></div>
-  ${evs.slice(0, 80).map(e => { const f = S.evFix[e.eid] || {}; const type = f.type || e.type; const who = f.player ? label(f.player) : trackName(e.track);
-    return `<div class="ev ${f.ok === true ? "ok" : f.ok === false ? "no" : ""}" data-e="${e.eid}" data-team="${e.team}">
-      <video src="${url(e.clip)}" controls muted playsinline preload="metadata"></video>
-      <div>
-        <div style="margin-bottom:6px"><span class="tag">${esc(type)}</span><span class="tag">${esc(teamName(e.team))}</span>
-          <span class="tag">${Math.floor(e.t / 60)}'${String(Math.floor(e.t % 60)).padStart(2, "0")}</span>
-          ${e.outcome ? `<span class="tag">${esc(e.outcome)}</span>` : ""}${e.xg != null && e.type === "shot" ? `<span class="tag">xG ${(+e.xg).toFixed(2)}</span>` : ""}</div>
-        <div class="who">${esc(who)}${e.to_track != null && e.type === "pass" ? ` → ${esc(trackName(e.to_track))}` : ""}</div>
-        <div class="meta">Program confidence <span class="bar"><i style="width:${Math.round((e.conf || 0) * 100)}%"></i></span></div>
-        <div class="row" style="margin-top:10px">
-          <button class="btn acc ok">✓ Correct</button><button class="btn bad no">✗ Not an event</button>
-          <select class="ty">${TYPES.map(t => `<option ${t === type ? "selected" : ""}>${t}</option>`).join("")}</select>
-          <select class="pl"><option value="">Player: as detected</option>${playersOf(e.team).map(([k]) => `<option value="${k}" ${f.player === k ? "selected" : ""}>${esc(label(k))}</option>`).join("")}</select>
-        </div></div></div>`; }).join("")}`;
-  $("#fev").value = filt.ev; $("#fev").onchange = e => { filt.ev = e.target.value; render(); };
-  $("#app").querySelectorAll(".ev").forEach(el => {
-    const id = el.dataset.e, fx = () => (S.evFix[id] ||= {});
-    el.querySelector(".ok").onclick = () => { fx().ok = true; save(); el.classList.add("ok"); el.classList.remove("no"); };
-    el.querySelector(".no").onclick = () => { fx().ok = false; save(); el.classList.add("no"); el.classList.remove("ok"); };
-    el.querySelector(".ty").onchange = e => { fx().type = e.target.value; fx().ok = true; save(); };
-    el.querySelector(".pl").onchange = e => { fx().player = e.target.value || undefined; fx().ok = true; save(); };
+  <p class="hint">Mark each clip: correct, not an event, or fix its type or player. Goals first. Only these need you.</p>
+  <div class="row"><select id="fev"><option value="todo">Not checked yet</option><option value="goals">Goals</option><option value="all">All clips</option></select><span class="mute small">${evs.length} shown</span></div>
+  ${evs.slice(0, 60).map(e => { const f = S.evFix[e.eid] || {}, type = f.type || e.type, who = f.player ? label(f.player) : trackName(e.track);
+    const isGoal = e.type === "shot" && e.outcome === "goal";
+    return `<div class="ev ${f.ok === true ? "ok" : f.ok === false ? "bad" : ""}" data-e="${e.eid}">
+      <video data-src="${esc("clips/" + e.clip)}" controls muted playsinline preload="metadata"></video>
+      <div><div><span class="tag" style="background:${esc(tc(e.team))};color:#000">${esc(tn(e.team))}</span><span class="tag">${esc(type)}${kindOf(e, f) ? " · " + esc(kindOf(e, f)) : ""}</span><span class="tag">${mmss(e.t)}</span>
+        ${e.outcome ? `<span class="tag">${esc(e.outcome)}</span>` : ""}${e.type === "shot" && e.xg != null ? `<span class="tag">xG ${(+e.xg).toFixed(2)}</span>` : ""}</div>
+        <div class="who" style="margin:4px 0">${esc(who)}${e.to_track != null && type === "pass" ? ` → ${esc(trackName(e.to_track))}` : ""}</div>
+        <div class="mute small">Program's confidence ${Math.round((e.conf || 0) * 100)}% · clip runs ${clipWin(e)[0]} s before to ${clipWin(e)[1]} s after the tag</div>
+        <div class="row" style="margin:12px 0 0"><button class="btn go ok">✓ ${isGoal ? "Goal confirmed" : "Correct"}</button><button class="btn no x">✗ ${isGoal ? "Not a goal" : "Not an event"}</button>
+          <select class="ty" aria-label="Type">${TYPES.map(t => `<option ${t === type ? "selected" : ""}>${t}</option>`).join("")}</select>
+          <select class="pl" aria-label="Player"><option value="">${isGoal ? "Scorer" : "Player"}: as detected</option>${playersOf(e.team).map(([k]) => `<option value="${k}" ${f.player === k ? "selected" : ""}>${esc(label(k))}</option>`).join("")}</select></div></div></div>`; }).join("") || '<p class="mute">Nothing left here.</p>'}`;
+  fillMedia();
+  $("#fev").value = F.ev; $("#fev").onchange = e => { F.ev = e.target.value; render(); };
+  $("#app").querySelectorAll(".ev").forEach(el => { const id = el.dataset.e, fx = () => (S.evFix[id] ||= {});
+    const goal = goals().some(g => String(g.eid) === id);
+    const mark = ok => { fx().ok = ok; if (goal) S.goals[id] = ok ? "yes" : "no"; save(); el.classList.toggle("ok", ok); el.classList.toggle("bad", !ok); };
+    el.querySelector(".ok").onclick = () => mark(true); el.querySelector(".x").onclick = () => mark(false);
+    el.querySelector(".ty").onchange = e => { fx().type = e.target.value; mark(true); };
+    el.querySelector(".pl").onchange = e => { fx().player = e.target.value || undefined; mark(true); };
   });
 }
 
-/* ---------- 3. stats ---------- */
-const COLS = [
-  ["minutes", "Min"], ["distance_km", "Dist km"], ["top_speed_kmh", "Top km/h"], ["sprints", "Sprints"], ["hsr_sprint_m", "HSR+spr m"],
+/* ---------- match video with events: every auto-tag can be corrected, removed or added here ---------- */
+const EVCOL = { shot: "#f0c24b", pass: "#5aa0ff", "tackle/duel won": "#e86a5f", interception: "#c07bff", recovery: "#a58be0", "progressive carry": "#35c27a" };
+let WSEL = null;  // eid of the event picked in the list
+function evView(e) {  // an auto event as it stands after your corrections
+  const f = S.evFix[e.eid] || {}, team = f.team || e.team;
+  const pk = f.player || (f.team && f.team !== e.team ? null : playerOfTrack(e.track));
+  return { e, f, eid: String(e.eid), t: f.t ?? e.t, type: f.type || e.type, kind: kindOf(e, f), team, outcome: e.outcome, removed: f.ok === false, changed: !!(f.type || f.team || f.player || f.kind || f.t != null || f.ok === false),
+    who: pk ? label(pk) : f.team && f.team !== e.team ? tn(team) : trackName(e.track), pk };
+}
+function watchEvents() {
+  const auto = M.events.map(evView);
+  const mine = (S.addEvents || []).map((a, i) => ({ eid: "x" + i, mine: i, t: a.t, type: a.type, kind: a.kind || "", team: a.team, who: a.player ? label(a.player) : tn(a.team), pk: a.player, added: true }));
+  const gl = addedGoals().map((g, i) => ({ eid: "u" + i, goal: i, t: g.t, type: "shot", outcome: "goal", team: g.team, who: g._player ? label(g._player) : tn(g.team), added: true }));
+  const key = v => ["shot", "tackle/duel won", "interception", "progressive carry"].includes(v.type) || v.e?.key_pass;
+  const w = F.wtype;
+  return auto.concat(mine, gl).filter(v => w === "everything" ? true : w === "all" ? key(v) || v.added : w === "changed" ? v.changed || v.added : v.type === w).sort((a, b) => a.t - b.t);
+}
+let VOFF = 0;  // the check video in the results starts at the run's start time (manifest.video_start); your own full video starts at 0
+function seek(t) { const v = $("#vid"); if (v && v.src) { v.currentTime = Math.max(0, t - 2 - VOFF); v.play().catch(() => {}); } }
+async function renderWatch() {
+  const dur = Math.max(...M.events.map(e => e.t), 60);
+  $("#app").innerHTML = `
+  <p class="hint">The match with every event marked. Click an event to jump to it and <b>fix it</b>: change the type, team or player, mark it <b>not an event</b>, or pause anywhere and <b>add</b> one the program missed. ${VIDEO_NAME ? "" : "This results file has no video — open your own copy of the match below."}</p>
+  <div class="row"><select id="wt"><option value="all">Key events</option><option value="everything">All events</option><option value="changed">Changed or added by you</option>${["pass", "shot", "tackle/duel won", "interception", "recovery", "progressive carry", "throw-in", "corner", "clearance", "foul", "dribble"].map(t => `<option>${t}</option>`).join("")}</select>
+    <label class="btn">Open my match video<input type="file" id="ownvid" accept="video/*" hidden></label>
+    <button class="btn" id="addev">+ Add an event here</button><button class="btn go" id="addgoal">⚽ Mark a goal here</button><span id="vmsg" class="mute small"></span></div>
+  <div class="watch"><div><video id="vid" controls playsinline></video>
+    <div class="lane" id="lane"></div>
+    <p class="mute small">${Object.entries(EVCOL).map(([k, c]) => `<span class="chip" style="background:${c}"></span>${k}`).join(" &nbsp; ")} &nbsp; <span style="text-decoration:line-through">crossed out</span> = removed by you</p>
+    <div id="fixbox"></div></div>
+  <div class="evlist" id="evl"></div></div>`;
+  const v = $("#vid");
+  const draw = () => {
+    const evs = watchEvents();
+    $("#lane").innerHTML = evs.filter(x => !x.removed).map(x => `<i style="left:${(x.t / dur * 100).toFixed(2)}%;background:${x.added ? "#fff" : EVCOL[x.type] || "#ddd"}" title="${esc(x.type + " " + mmss(x.t))}"></i>`).join("");
+    $("#evl").innerHTML = evs.slice(0, 2500).map(x => `<button data-id="${esc(x.eid)}" data-t="${x.t}" class="${WSEL === x.eid ? "on" : ""}" style="${x.removed ? "opacity:.5;text-decoration:line-through" : ""}"><b style="width:46px">${mmss(x.t)}</b><span class="chip" style="background:${esc(tc(x.team))}"></span><span>${x.outcome === "goal" && x.added ? "⚽ goal" : esc(x.type) + (x.outcome ? " · " + esc(x.outcome) : "")}${x.added ? " <span class='tag' style='margin:0'>added by you</span>" : x.changed && !x.removed ? " <span class='tag' style='margin:0'>fixed</span>" : ""}<br><span class="mute small">${esc(x.who)}</span></span></button>`).join("") || '<p class="mute" style="padding:12px">No events of this kind.</p>';
+    drawFix(evs.find(x => x.eid === WSEL));
+  };
+  const plOpts = (team, cur) => `<option value="">${team ? "Player: as detected" : "Player"}</option>` + Object.entries(S.players).filter(([, p]) => p.team === team)
+    .sort((a, b) => (+a[1].number || 99) - (+b[1].number || 99)).map(([k]) => `<option value="${k}" ${cur === k ? "selected" : ""}>${esc(label(k))}</option>`).join("");
+  function drawFix(x) {
+    const box = $("#fixbox"); if (!x) { box.innerHTML = '<p class="mute small">Click an event in the list to check or fix it.</p>'; return; }
+    const head = `<b>${mmss(x.t)}</b> · ${esc(x.type)}${x.kind ? " (" + esc(x.kind) + ")" : ""} · ${esc(tn(x.team))} · ${esc(x.who)}`;
+    if (x.added) { box.innerHTML = `<div class="kit" style="margin-top:10px"><div>${head}</div><p class="small mute" style="margin:4px 0 8px">You added this one.</p>
+      <button class="btn no small" id="fxdel">Delete it</button></div>`;
+      $("#fxdel").onclick = () => { if (x.goal != null) S.addGoals.splice(x.goal, 1); else S.addEvents.splice(x.mine, 1); WSEL = null; save(); draw(); toast("Removed"); }; return; }
+    const isGoal = x.e.type === "shot" && x.e.outcome === "goal";
+    box.innerHTML = `<div class="kit" style="margin-top:10px"><div>${head}${x.e.conf != null ? ` <span class="mute small">· program ${Math.round(x.e.conf * 100)}% sure</span>` : ""}</div>
+      <div class="row" style="margin:10px 0 0">
+        <select id="fxty" aria-label="Event type">${TYPES.map(t => `<option ${t === x.type ? "selected" : ""}>${t}</option>`).join("")}</select>
+        <select id="fxtm" aria-label="Team"><option value="A" ${x.team === "A" ? "selected" : ""}>${esc(tn("A"))}</option><option value="B" ${x.team === "B" ? "selected" : ""}>${esc(tn("B"))}</option></select>
+        <select id="fxpl" aria-label="Player">${plOpts(x.team, x.f.player)}</select>
+        ${x.type === "tackle/duel won" ? `<select id="fxkd" aria-label="Kind of duel"><option value="">Kind of duel?</option>${KINDS.map(k => `<option ${k === x.kind ? "selected" : ""}>${k}</option>`).join("")}</select>` : ""}</div>
+      <div class="row" style="margin:0 0 8px"><span class="small mute">${(() => { const [b, a] = clipWin(x.e); return `Tagged at ${mmss(x.t)}${x.f.t != null ? ` (program said ${mmss(x.e.t)})` : ""}. ${x.e.clip ? `Its clip runs ${b} s before to ${a} s after the program's moment.` : ""}`; })()}</span>
+        <button class="btn small" id="fxm">◀ 0.5 s</button><button class="btn small" id="fxp">0.5 s ▶</button><button class="btn small" id="fxhere">Move tag to the video's time</button></div>
+      <div class="row" style="margin:0">${x.removed ? `<button class="btn go small" id="fxback">↩ Put it back</button>` : `<button class="btn go small" id="fxok">✓ Correct</button><button class="btn no small" id="fxno">✗ Not an event${isGoal ? " (no goal)" : ""}</button>`}
+        ${x.changed ? `<button class="btn small" id="fxreset">Undo my changes</button>` : ""}</div></div>`;
+    const fx = () => (S.evFix[x.eid] ||= {});
+    const done = msg => { save(); draw(); if (msg) toast(msg); };
+    $("#fxty").onchange = e => { fx().type = e.target.value === x.e.type ? undefined : e.target.value; fx().ok = true; done("Type changed"); };
+    $("#fxtm").onchange = e => { const t = e.target.value; fx().team = t === x.e.team ? undefined : t; fx().player = undefined; fx().ok = true; done("Team changed"); };
+    $("#fxpl").onchange = e => { fx().player = e.target.value || undefined; fx().ok = true; done("Player changed"); };
+    const kd = $("#fxkd"); if (kd) kd.onchange = e => { fx().kind = e.target.value && e.target.value !== x.e.duel_kind ? e.target.value : undefined; fx().ok = true; done("Kind of duel set"); };
+    const nudge = d => { const t = Math.max(0, +((x.f.t ?? x.e.t) + d).toFixed(1)); fx().t = Math.abs(t - x.e.t) < 0.05 ? undefined : t; fx().ok = true; done(); seek(t); };
+    $("#fxm").onclick = () => nudge(-0.5); $("#fxp").onclick = () => nudge(0.5);
+    $("#fxhere").onclick = () => { if (!v.src) return toast("Open the match video first, then pause on the real moment"); v.pause(); nudge(+(v.currentTime + VOFF - (x.f.t ?? x.e.t)).toFixed(1)); toast("Tag moved to " + mmss(v.currentTime + VOFF)); };
+    const ok = $("#fxok"); if (ok) ok.onclick = () => { fx().ok = true; if (isGoal) S.goals[x.eid] = "yes"; done("Marked correct"); };
+    const no = $("#fxno"); if (no) no.onclick = () => { fx().ok = false; if (isGoal) S.goals[x.eid] = "no"; done("Removed from the stats"); };
+    const bk = $("#fxback"); if (bk) bk.onclick = () => { fx().ok = true; if (isGoal) S.goals[x.eid] = "yes"; done("Back in the stats"); };
+    const rs = $("#fxreset"); if (rs) rs.onclick = () => { delete S.evFix[x.eid]; if (isGoal) delete S.goals[x.eid]; done("Back to the program's version"); };
+  }
+  draw();
+  $("#wt").value = F.wtype; $("#wt").onchange = e => { F.wtype = e.target.value; draw(); };
+  $("#ownvid").onchange = e => { const f = e.target.files[0]; if (f) { VOFF = 0; v.src = URL.createObjectURL(f); $("#vmsg").textContent = f.name; } };
+  $("#evl").onclick = e => { const b = e.target.closest("button[data-id]"); if (!b) return; WSEL = b.dataset.id;
+    seek(+b.dataset.t);
+    $("#evl").querySelectorAll(".on").forEach(x => x.classList.remove("on")); b.classList.add("on"); drawFix(watchEvents().find(x => x.eid === WSEL)); };
+  $("#lane").onclick = e => { const r = e.currentTarget.getBoundingClientRect(); v.currentTime = (e.clientX - r.left) / r.width * dur; };
+  $("#addgoal").onclick = async () => { if (!v.src) return toast("Open the match video first, then pause where the goal goes in");
+    v.pause(); const g = await goalDialog(v.currentTime + VOFF); if (!g) return;
+    S.addGoals = (S.addGoals || []).concat(g).sort((a, b) => a.t - b.t); save(); draw(); toast("Goal added"); };
+  $("#addev").onclick = async () => { if (!v.src) return toast("Open the match video first, then pause where the event happens");
+    v.pause(); const a = await eventDialog(v.currentTime + VOFF); if (!a) return;
+    S.addEvents = (S.addEvents || []).concat(a).sort((p, q) => p.t - q.t); WSEL = null; save(); draw(); toast("Event added"); };
+  if (VIDEO_NAME) { $("#vmsg").textContent = "Loading the match video…"; const u = URLS.__v || (URLS.__v = URL.createObjectURL(await SRC.blob(VIDEO_NAME, "video/mp4")));
+    if (tab === "watch" && !v.src) { VOFF = +M.video_start || 0; v.src = u; $("#vmsg").textContent = ""; } }
+}
+function eventDialog(t) {
+  return new Promise(res => {
+    const d = $("#dlg"); d.hidden = false;
+    const pl = tm => Object.entries(S.players).filter(([, p]) => p.team === tm).sort((a, b) => (+a[1].number || 99) - (+b[1].number || 99)).map(([k]) => `<option value="${k}">${esc(label(k))}</option>`).join("");
+    d.innerHTML = `<form class="box"><h3 style="margin:0 0 6px">Add an event at ${mmss(t)}</h3>
+      <label for="eaty">What happened</label><select id="eaty" style="width:100%">${TYPES.filter(x => x !== "shot").concat("shot").map(x => `<option>${x}</option>`).join("")}</select>
+      <label for="eatm">Team</label><select id="eatm" style="width:100%"><option value="A">${esc(tn("A"))}</option><option value="B">${esc(tn("B"))}</option></select>
+      <label for="eapl">Player (tag players or enter the lineup to see names)</label><select id="eapl" style="width:100%"></select>
+      <div id="eakw" hidden><label for="eakd">Kind of duel</label><select id="eakd" style="width:100%">${KINDS.map(k => `<option>${k}</option>`).join("")}</select></div>
+      <p class="small mute" style="margin:8px 0 0">For a goal, use ⚽ Mark a goal here.</p>
+      <div class="row" style="margin:16px 0 0;justify-content:flex-end"><button type="button" class="btn" id="dx">Cancel</button><button class="btn go">Add event</button></div></form>`;
+    const fill = () => { $("#eapl").innerHTML = `<option value="">Not sure</option>` + pl($("#eatm").value); };
+    fill(); $("#eatm").onchange = fill;
+    const kw = () => { $("#eakw").hidden = $("#eaty").value !== "tackle/duel won"; }; kw(); $("#eaty").onchange = kw;
+    const fin = v => { d.hidden = true; d.innerHTML = ""; res(v); };
+    $("#dx").onclick = () => fin(null);
+    d.querySelector("form").onsubmit = e => { e.preventDefault(); fin({ t: +t.toFixed(1), type: $("#eaty").value, team: $("#eatm").value, player: $("#eapl").value || null, kind: $("#eaty").value === "tackle/duel won" ? $("#eakd").value : undefined }); };
+  });
+}
+
+/* ---------- stats & export ---------- */
+const COLS = [["minutes", "Min"], ["distance_km", "Dist km"], ["top_speed_kmh", "Top km/h"], ["sprints", "Sprints"], ["hsr_sprint_m", "HSR+spr m"],
   ["passes", "Passes"], ["pass_pct", "Pass %"], ["progressive_passes", "Prog P"], ["final_third_passes", "F3 P"], ["box_passes", "Box P"],
   ["forward", "Fwd"], ["sideways", "Side"], ["back", "Back"], ["long", "Long"], ["through_balls", "Through"], ["crosses", "Cross"],
   ["key_passes", "Key P"], ["assists", "Ast"], ["xa", "xA"], ["sca", "SCA"], ["gca", "GCA"], ["xt_added", "xT+"],
   ["progressive_carries", "Prog C"], ["carries_box", "C→box"], ["shots", "Shots"], ["goals", "Goals"], ["xg", "xG"],
-  ["tackles", "Tackles"], ["interceptions", "Int"], ["recoveries", "Recov"], ["pressures", "Press"], ["saves_blocks", "Saves/blk"],
-];
-function eventsFixed(){
+  ["tackles", "Tackles"], ["ground_duels", "Ground duels"], ["aerial_duels", "Aerial duels"], ["interceptions", "Int"], ["recoveries", "Recov"], ["pressures", "Press"], ["saves_blocks", "Saves/blk"]];
+function eventsFixed() {
   return M.events.map(e => { const f = S.evFix[e.eid] || {}; if (f.ok === false) return null;
-    return Object.assign({}, e, { type: f.type || e.type, _player: f.player || playerOfTrack(e.track) }); }).filter(Boolean);
+    const ne = Object.assign({}, e, { t: f.t ?? e.t, type: f.type || e.type, team: f.team || e.team, duel_kind: kindOf(e, f) || null, _player: f.player || (f.team && f.team !== e.team ? null : playerOfTrack(e.track)) });
+    if (e.type === "shot" && e.outcome === "goal" && S.goals[e.eid] === "no") ne.outcome = "saved/blocked";
+    return ne; }).filter(Boolean).concat(addedGoals(), addedEvents());
 }
-function computeStats(){
-  const C = chainTracks(), P = {};
-  const blank = (key, team, name, number) => ({ key, team, name, number, seen_s: 0, distance_m: 0, top_speed_kmh: 0, sprints: 0, hsr_sprint_m: 0,
-    passes: 0, passes_ok: 0, progressive_passes: 0, final_third_passes: 0, box_passes: 0, forward: 0, sideways: 0, back: 0, long: 0, through_balls: 0,
-    crosses: 0, key_passes: 0, assists: 0, xa: 0, sca: 0, gca: 0, xt_added: 0, progressive_carries: 0, carries_box: 0, shots: 0, goals: 0, xg: 0,
-    tackles: 0, interceptions: 0, recoveries: 0, pressures: 0, saves_blocks: 0 });
-  for (const [k, p] of Object.entries(S.players)) P[k] = blank(k, p.team, p.name, p.number);
-  const phys = Object.fromEntries((M.physical || []).map(r => [r.track_id, r]));
-  const tst = Object.fromEntries((M.track_stats || []).map(r => [r.track_id, r]));
-  for (const [c, ts] of Object.entries(C)) { const pk = S.chainPlayer[c]; if (!pk || !P[pk]) continue;
-    for (const t of ts) { const r = phys[t.id]; P[pk].seen_s += t.seen;
-      if (r) { P[pk].distance_m += r.distance_m || 0; P[pk].sprints += r.sprints || 0; P[pk].hsr_sprint_m += (r.hsr_m || 0) + (r.sprint_m || 0);
-        P[pk].top_speed_kmh = Math.max(P[pk].top_speed_kmh, r.top_speed_kmh || 0); }
-      P[pk].pressures += tst[t.id]?.pressures || 0; } }
+function computeStats() {
+  const P = {};
+  for (const [k, p] of Object.entries(S.players)) P[k] = Object.assign({ key: k, team: p.team, seen_s: 0, distance_m: 0, passes_ok: 0 }, Object.fromEntries(COLS.map(([c]) => [c, 0])));
+  const phys = Object.fromEntries((M.physical || []).map(r => [r.track_id, r])), tst = Object.fromEntries((M.track_stats || []).map(r => [r.track_id, r]));
+  for (const [c, ts] of Object.entries(chainTracks())) { const p = P[S.chainPlayer[c]]; if (!p) continue;
+    for (const t of ts) { const r = phys[t.id]; p.seen_s += t.seen;
+      if (r) { p.distance_m += r.distance_m || 0; p.sprints += r.sprints || 0; p.hsr_sprint_m += (r.hsr_m || 0) + (r.sprint_m || 0); p.top_speed_kmh = Math.max(p.top_speed_kmh, r.top_speed_kmh || 0); }
+      p.pressures += tst[t.id]?.pressures || 0; } }
   for (const e of eventsFixed()) { const p = P[e._player]; if (!p) continue; const ty = e.type;
     if (ty === "pass" || ty === "throw-in" || ty === "corner") { p.passes++; if (e.outcome === "complete") p.passes_ok++;
-      if (e.progressive && e.outcome === "complete") p.progressive_passes++; if (e.final_third_entry) p.final_third_passes++;
-      if (e.box_entry) p.box_passes++; if (e.direction) p[e.direction]++; if (e.length === "long") p.long++;
-      if (e.through_ball) p.through_balls++; if (e.cross) p.crosses++; }
-    if (e.key_pass) p.key_passes++; if (e.assist) p.assists++; p.xa += +e.xa || 0; if (e.sca) p.sca++; if (e.gca) p.gca++;
-    if (e.xt_added != null) p.xt_added += +e.xt_added || 0;
+      if (e.progressive && e.outcome === "complete") p.progressive_passes++; if (e.final_third_entry) p.final_third_passes++; if (e.box_entry) p.box_passes++;
+      if (e.direction && p[e.direction] != null) p[e.direction]++; if (e.length === "long") p.long++; if (e.through_ball) p.through_balls++; if (e.cross) p.crosses++; }
+    if (e.key_pass) p.key_passes++; if (e.assist) p.assists++; p.xa += +e.xa || 0; if (e.sca) p.sca++; if (e.gca) p.gca++; p.xt_added += +e.xt_added || 0;
     if (ty === "progressive carry") { p.progressive_carries++; if (e.box_entry) p.carries_box++; }
     if (ty === "shot") { p.shots++; if (e.outcome === "goal") p.goals++; p.xg += +e.xg || 0; }
-    if (ty === "tackle/duel won") p.tackles++; if (ty === "interception") p.interceptions++; if (ty === "recovery") p.recoveries++;
-    if (ty === "save/block") p.saves_blocks++; }
-  for (const p of Object.values(P)) { p.minutes = +(S.minutes[p.key] || (p.seen_s / 60)).toFixed(1); p.distance_km = +(p.distance_m / 1000).toFixed(2);
-    p.pass_pct = p.passes ? Math.round(p.passes_ok / p.passes * 100) : ""; p.xa = +p.xa.toFixed(2); p.xg = +p.xg.toFixed(2);
-    p.xt_added = +p.xt_added.toFixed(3); p.hsr_sprint_m = Math.round(p.hsr_sprint_m); p.top_speed_kmh = +p.top_speed_kmh.toFixed(1); }
+    if (ty === "tackle/duel won") { const k = e.duel_kind || ""; if (k === "aerial duel") p.aerial_duels++; else if (k === "ground duel" || k.startsWith("contested")) p.ground_duels++; else p.tackles++; } if (ty === "interception") p.interceptions++; if (ty === "recovery") p.recoveries++; if (ty === "save/block") p.saves_blocks++; }
+  for (const p of Object.values(P)) { p.minutes = +(S.minutes[p.key] || p.seen_s / 60).toFixed(1); p.distance_km = +(p.distance_m / 1000).toFixed(2);
+    p.pass_pct = p.passes ? Math.round(p.passes_ok / p.passes * 100) : ""; p.xa = +p.xa.toFixed(2); p.xg = +p.xg.toFixed(2); p.xt_added = +p.xt_added.toFixed(3);
+    p.hsr_sprint_m = Math.round(p.hsr_sprint_m); p.top_speed_kmh = +p.top_speed_kmh.toFixed(1); }
   return Object.values(P);
 }
-let sortBy = "minutes", per90 = false;
-function renderStats(){
+function renderStats() {
   const rows = computeStats().sort((a, b) => (b[sortBy] || 0) - (a[sortBy] || 0));
-  const v = (p, k) => { const x = p[k]; if (!per90 || ["minutes", "pass_pct", "top_speed_kmh"].includes(k) || x === "" || !p.minutes) return x;
-    return +(x / p.minutes * 90).toFixed(2); };
+  const v = (p, k) => { const x = p[k]; return !per90 || ["minutes", "pass_pct", "top_speed_kmh"].includes(k) || x === "" || !p.minutes ? x : +(x / p.minutes * 90).toFixed(2); };
   $("#app").innerHTML = `
-  <p class="hint">Stats for every tagged player. <b>Min</b> starts as the minutes the camera saw him — type the real minutes played for correct per-90 numbers. Untagged pieces are left out until you tag them.</p>
-  <div class="row"><label><input type="checkbox" id="p90" ${per90 ? "checked" : ""}> Per 90</label>
-    <button class="btn acc" id="exp">Export (stats CSV + tags)</button><label class="btn">Load tags<input type="file" id="imp" accept=".json" hidden></label>
-    <span class="pill">${rows.length} players</span></div>
-  <div class="tablewrap"><table><thead><tr><th>Player</th><th>Team</th>${COLS.map(([k, h]) => `<th data-k="${k}">${h}</th>`).join("")}</tr></thead>
-  <tbody>${rows.map(p => `<tr><td>${esc(label(p.key))}</td><td>${esc(teamName(p.team))}</td>${COLS.map(([k]) => k === "minutes"
-    ? `<td><input type="number" min="0" max="130" step="1" data-p="${p.key}" value="${p.minutes}" style="width:64px"></td>` : `<td>${v(p, k)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+  <p class="hint">Every tagged player. <b>Min</b> starts as the minutes the camera saw him; type the real minutes for correct per-90 numbers.</p>
+  <div class="row"><label class="btn"><input type="checkbox" id="p90" ${per90 ? "checked" : ""}> Per 90</label>
+    <button class="btn go" id="exp">Export stats</button><button class="btn" id="expt">Save tags to a file</button><label class="btn">Load tags from a file<input type="file" id="imp" accept=".json" hidden></label>
+    <span class="mute small">${rows.length} players</span></div>
+  <p class="hint">${LOCAL_APP ? `Tags save by themselves to a file on this PC${LF.folder ? " (" + esc(LF.folder) + ")" : ""}. To put them in your Claude account, open the same results.zip in the Tagger on claude.ai and use <b>Load tags from a file</b> with that file.` : `Tagged offline on your PC? Use <b>Load tags from a file</b> with the tags file from the PC app (in Documents\\Deep Scout Tagger\\tags). They then save to your Claude account.`}</p>
+  <div class="tw"><table><thead><tr><th>Player</th><th>Team</th>${COLS.map(([k, h]) => `<th data-k="${k}">${h}</th>`).join("")}</tr></thead>
+  <tbody>${rows.map(p => `<tr><td>${esc(label(p.key))}</td><td>${esc(tn(p.team))}</td>${COLS.map(([k]) => k === "minutes"
+    ? `<td><input type="number" min="0" max="130" data-p="${p.key}" value="${p.minutes}" style="width:70px"></td>` : `<td>${v(p, k)}</td>`).join("")}</tr>`).join("") || `<tr><td colspan="9" class="mute">Tag players first.</td></tr>`}</tbody></table></div>`;
   $("#p90").onchange = e => { per90 = e.target.checked; render(); };
   $("#app").querySelectorAll("th[data-k]").forEach(th => th.onclick = () => { sortBy = th.dataset.k; render(); });
   $("#app").querySelectorAll("input[data-p]").forEach(i => i.onchange = () => { S.minutes[i.dataset.p] = +i.value || undefined; save(); render(); });
-  $("#exp").onclick = () => exportAll(rows);
+  const base = `${tn("A")} v ${tn("B")}`.replace(/[^\w .-]+/g, "");
+  $("#exp").onclick = () => { const line = a => a.map(x => /[",\n]/.test(String(x ?? "")) ? `"${String(x).replace(/"/g, '""')}"` : (x ?? "")).join(",");
+    const csv = [line(["player", "number", "team", ...COLS.map(c => c[0])]), ...rows.map(p => line([S.players[p.key]?.name || "", S.players[p.key]?.number || "", tn(p.team), ...COLS.map(c => p[c[0]])]))].join("\n");
+    saveFile(`${base} - player stats.csv`, csv); };
+  $("#expt").onclick = () => saveFile(`${base} - tags.json`, JSON.stringify({ version: 2, key: KEY, state: S }, null, 1));
   $("#imp").onchange = async e => { const f = e.target.files[0]; if (!f) return; const d = JSON.parse(await f.text());
-    if (d.state) { S = Object.assign({ players:{}, chainPlayer:{}, gone:{}, evFix:{}, minutes:{} }, d.state); save(); render(); alert("Tags loaded."); } };
+    const st = d.state || (d.players ? d : null); if (!st) return toast("That isn't a tags file");
+    if (d.key && d.key !== KEY) return toast("That tags file is for another match. Open that match's results.zip first");
+    S = Object.assign(blank(), st); save(); render(); toast("Tags loaded" + (HAS_CLAUDE ? " and saving to your account" : "")); e.target.value = ""; };
 }
-function download(name, text, type){ const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type }));
-  a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); }
-function exportAll(rows){
-  const head = ["player", "number", "team", ...COLS.map(c => c[0])];
-  const line = a => a.map(x => /[",\n]/.test(String(x ?? "")) ? `"${String(x).replace(/"/g, '""')}"` : (x ?? "")).join(",");
-  const csv = [line(head), ...rows.map(p => line([S.players[p.key]?.name || "", S.players[p.key]?.number || "", teamName(p.team), ...COLS.map(c => p[c[0]])]))].join("\n");
-  const tot = {}; for (const p of rows) { const t = teamName(p.team); tot[t] ||= {}; for (const [k] of COLS) if (typeof p[k] === "number" && !["pass_pct", "top_speed_kmh", "minutes"].includes(k)) tot[t][k] = +((tot[t][k] || 0) + p[k]).toFixed(3); }
-  const teams = Object.keys(tot); const tcsv = [line(["stat", ...teams]), ...Object.keys(tot[teams[0]] || {}).map(k => line([k, ...teams.map(t => tot[t][k])]))].join("\n");
-  const base = `${teamName("A")} v ${teamName("B")}`.replace(/[^\w .-]+/g, "");
-  download(`${base} - player stats.csv`, csv, "text/csv"); setTimeout(() => download(`${base} - team stats (tagged players).csv`, tcsv, "text/csv"), 300);
-  setTimeout(() => download(`${base} - tags.json`, JSON.stringify({ version: 1, key: KEY, names: M.names, state: S }, null, 1), "application/json"), 600);
+async function saveFile(name, text) {
+  try { const dl = await window.claude?.use?.("downloads");
+    if (dl) { await dl.save({ filename: name, data: text }); return; } } catch (e) { if (e?.name !== "TypeError") { toast("Save cancelled"); return; } }
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type: "text/plain" })); a.download = name; document.body.append(a); a.click(); a.remove();
 }
 
-function render(){ if (!M) return; ({ players: renderPlayers, review: renderReview, stats: renderStats })[tab](); progress(); window.scrollTo(0, 0); }
+/* ---------- maps: heat maps, average positions, field tilt (from positions.csv in the results) ---------- */
+let MP = null, MF = { kind: "player", who: "", team: "A", half: "all", poss: "all" };
+const PL = 105, PW = 68, GX = 42, GY = 27;
+async function mapData() {
+  if (MP) return MP;
+  const find = n => SRC.names.find(x => x === n || x.endsWith("/" + n));
+  const text = async n => { const f = find(n); return f ? (await SRC.blob(f)).text() : null; };
+  const H = JSON.parse((await text("halves.json")) || "{}");
+  const ptxt = await text("positions.csv");
+  if (!ptxt) return MP = { none: true };
+  const half = t => H.k2 != null && t >= H.k2 ? 2 : 1;
+  const inPlay = t => (H.k1 == null || t >= H.k1) && (H.end == null || t <= H.end) && !(H.h1_end != null && H.k2 != null && t >= H.h1_end && t < H.k2);
+  const right = (tm, h) => H.h1_left == null ? tm === "A" : (h === 1 ? tm === H.h1_left : tm !== H.h1_left);
+  // who had the ball, frame by frame (for in / out of possession maps)
+  const hold = {};
+  const ps = await text("possession.csv");
+  if (ps) { const L = ps.split(/\r?\n/), k = L[0].split(","), fi = k.indexOf("frame"), ti = k.indexOf("holder_team");
+    if (fi >= 0 && ti >= 0) for (let i = 1; i < L.length; i++) { const c = L[i].split(","); if (c[ti]) hold[c[fi]] = c[ti]; } }
+  const L = ptxt.split(/\r?\n/), k = L[0].split(","), ix = n => k.indexOf(n);
+  const iF = ix("frame"), iT = ix("time_s"), iK = ix("track_id"), iTm = ix("team"), iR = ix("role"), iX = ix("x_m"), iY = ix("y_m");
+  const tracks = {};  // track -> {team, g: grid (attacking right), sx, sy, n, h1, h2}
+  const team = { A: [null, new Float32Array(GX * GY), new Float32Array(GX * GY)], B: [null, new Float32Array(GX * GY), new Float32Array(GX * GY)] };
+  const teamPoss = { A: { in: new Float32Array(GX * GY), out: new Float32Array(GX * GY) }, B: { in: new Float32Array(GX * GY), out: new Float32Array(GX * GY) } };
+  let lastHold = "";
+  for (let i = 1; i < L.length; i++) {
+    const c = L[i].split(","); if (c.length < 6) continue;
+    const tm = c[iTm]; if (tm !== "A" && tm !== "B") continue;
+    if (c[iR] === "referee" || c[iR] === "off_pitch") continue;
+    const t = +c[iT]; if (!inPlay(t)) continue;
+    let x = +c[iX], y = +c[iY]; if (!(x >= -2 && x <= PL + 2 && y >= -2 && y <= PW + 2)) continue;
+    const h = half(t); if (!right(tm, h)) { x = PL - x; y = PW - y; }  // every map: the team attacks left -> right
+    const gi = Math.min(GY - 1, Math.max(0, Math.floor(y / PW * GY))) * GX + Math.min(GX - 1, Math.max(0, Math.floor(x / PL * GX)));
+    const id = c[iK]; const r = tracks[id] ||= { team: tm, g: new Float32Array(GX * GY), sx: 0, sy: 0, n: 0, hn: [0, 0, 0], kx: 0, ky: 0, kn: 0 };
+    r.g[gi]++; r.sx += x; r.sy += y; r.n++; r.hn[h]++;
+    if (H.k1 != null && t >= H.k1 && t <= H.k1 + 30) { r.kx += x; r.ky += y; r.kn++; }  // the first 30 s after kick-off: starting shape
+    team[tm][h][gi]++;
+    const hd = hold[c[iF]] ?? lastHold; if (hold[c[iF]]) lastHold = hold[c[iF]];
+    if (hd) teamPoss[tm][hd === tm ? "in" : "out"][gi]++;
+  }
+  return MP = { H, tracks, team, teamPoss, right, half };
+}
+function pitchCanvas(cv) {
+  const W = cv.width, Hh = cv.height, s = W / (PL + 6), ox = 3 * s, oy = 3 * s, ctx = cv.getContext("2d");
+  ctx.fillStyle = "#1b5e35"; ctx.fillRect(0, 0, W, Hh);
+  for (let i = 0; i < 10; i++) if (i % 2) { ctx.fillStyle = "#1d6639"; ctx.fillRect(ox + i * PL / 10 * s, oy, PL / 10 * s, PW * s); }
+  const P = (x, y) => [ox + x * s, oy + y * s];
+  return { ctx, s, ox, oy, P, lines() {
+    ctx.strokeStyle = "#ffffffc0"; ctx.lineWidth = Math.max(1.5, s * 0.25);
+    ctx.strokeRect(ox, oy, PL * s, PW * s); ctx.beginPath(); ctx.moveTo(...P(PL / 2, 0)); ctx.lineTo(...P(PL / 2, PW)); ctx.stroke();
+    ctx.beginPath(); ctx.arc(...P(PL / 2, PW / 2), 9.15 * s, 0, 7); ctx.stroke();
+    for (const [x0, w] of [[0, 16.5], [PL - 16.5, 16.5], [0, 5.5], [PL - 5.5, 5.5]]) { const bh = w > 6 ? 40.32 : 18.32; ctx.strokeRect(...P(x0, (PW - bh) / 2), w * s, bh * s); }
+    ctx.fillStyle = "#ffffffb0"; ctx.font = `${Math.round(s * 2.4)}px Segoe UI,sans-serif`; ctx.fillText("attacking →", ...P(PL / 2 - 6, PW + 2.4));
+  } };
+}
+function heat(cv, grid, col) {
+  const pc = pitchCanvas(cv), { ctx, s, ox, oy } = pc;
+  let mx = 0; for (const v of grid) mx = Math.max(mx, v);
+  if (mx > 0) {
+    const o = document.createElement("canvas"); o.width = GX; o.height = GY; const oc = o.getContext("2d"), im = oc.createImageData(GX, GY);
+    const r = parseInt(col.slice(1, 3), 16), g = parseInt(col.slice(3, 5), 16), b = parseInt(col.slice(5, 7), 16);
+    // ramp: team colour (light use) -> yellow -> red (most time), stronger alpha where he spent more time
+    const stops = [[r, g, b], [255, 225, 77], [255, 70, 40]];
+    for (let i = 0; i < GX * GY; i++) { const a = Math.pow(grid[i] / mx, 0.5), u = a * 2, k = Math.min(1, Math.floor(u)), f = u - k;
+      const c0 = stops[k], c1 = stops[Math.min(2, k + 1)];
+      for (let j = 0; j < 3; j++) im.data[i * 4 + j] = c0[j] + (c1[j] - c0[j]) * Math.min(1, f);
+      im.data[i * 4 + 3] = a < 0.04 ? 0 : 60 + a * 195; }
+    oc.putImageData(im, 0, 0); ctx.save(); ctx.imageSmoothingEnabled = true; ctx.filter = `blur(${Math.round(s * 1.6)}px)`;
+    ctx.drawImage(o, ox, oy, PL * s, PW * s); ctx.restore();
+  }
+  pc.lines(); return pc;
+}
+const sumG = gs => { const o = new Float32Array(GX * GY); for (const g of gs) if (g) for (let i = 0; i < o.length; i++) o[i] += g[i]; return o; };
+function chainsOfPlayer(pk) { return Object.entries(S.chainPlayer).filter(([, v]) => v === pk).map(([c]) => c); }
+function tracksOf(sel) {  // "p:<player key>" or "c:<chain id>"
+  const C = chainTracks(); const cs = sel.startsWith("p:") ? chainsOfPlayer(sel.slice(2)) : [sel.slice(2)];
+  return cs.flatMap(c => (C[c] || []).map(t => String(t.id)));
+}
+function evAttack(e) {  // event position turned so the team attacks left -> right
+  const h = e.half || MP.half(e.t); let x = +e.x0, y = +e.y0; if (!MP.right(e.team, h)) { x = PL - x; y = PW - y; } return [x, y];
+}
+async function renderMaps() {
+  if (M.lite) { $("#app").innerHTML = '<p class="hint">No position data in this older results file.</p>'; return; }
+  $("#app").innerHTML = '<p class="hint">Reading the player positions… (a few seconds for a full match)</p>';
+  const D = await mapData(); if (tab !== "maps") return;
+  if (D.none) { $("#app").innerHTML = '<p class="hint">This results file has no positions.csv, so maps can\'t be drawn.</p>'; return; }
+  const tagged = Object.entries(S.players).sort((a, b) => a[1].team.localeCompare(b[1].team) || (+a[1].number || 99) - (+b[1].number || 99));
+  const top = mainChains().filter(k => !S.chainPlayer[k.c] && !S.gone[k.c]).slice(0, 40);
+  if (!MF.who) MF.who = tagged.length ? "p:" + tagged[0][0] : top.length ? "c:" + top[0].c : "";
+  const opt = (v, h) => `<option value="${v}" ${MF.who === v ? "selected" : ""}>${esc(h)}</option>`;
+  $("#app").innerHTML = `
+  <p class="hint">Every map turns the pitch so the team attacks <b>left → right</b> in both halves. Tag players first to get their whole match on one map.</p>
+  <div class="row"><select id="mk"><option value="player">Player heat map</option><option value="team">Team heat map</option><option value="avg">Average positions</option><option value="tilt">Field tilt</option></select>
+    <select id="mw" ${MF.kind === "player" ? "" : "hidden"}>${tagged.length ? `<optgroup label="Tagged players">${tagged.map(([k, p]) => opt("p:" + k, `${label(k)} (${tn(p.team)})`)).join("")}</optgroup>` : ""}
+      ${top.length ? `<optgroup label="Not tagged yet (biggest tracks)">${top.map(k => opt("c:" + k.c, `${tn(k.team)} · track ${k.c} · ${(k.seen / 60).toFixed(1)} min`)).join("")}</optgroup>` : ""}</select>
+    <select id="mt" ${["team", "avg"].includes(MF.kind) ? "" : "hidden"}><option value="A">${esc(tn("A"))}</option><option value="B">${esc(tn("B"))}</option></select>
+    <select id="mh" ${MF.kind === "tilt" ? "hidden" : ""}><option value="all">Whole match</option><option value="1">1st half</option><option value="2">2nd half</option></select>
+    <select id="mp" ${MF.kind === "team" ? "" : "hidden"}><option value="all">All the time</option><option value="in">In possession</option><option value="out">Out of possession</option></select>
+    <button class="btn" id="msave">Save image</button></div>
+  <canvas id="mc" width="1050" height="${MF.kind === "tilt" ? 820 : 740}" style="width:100%;max-width:1050px;border-radius:12px;background:#123"></canvas>
+  <p id="mnote" class="mute small"></p>`;
+  for (const [id, k] of [["mk", "kind"], ["mw", "who"], ["mt", "team"], ["mh", "half"], ["mp", "poss"]]) { const el = $("#" + id); el.value = MF[k] || el.value; el.onchange = () => { MF[k] = el.value; renderMaps(); }; }
+  const cv = $("#mc"), note = $("#mnote"), hf = MF.half === "all" ? [1, 2] : [+MF.half];
+  if (MF.kind === "player") {
+    if (!MF.who) { note.textContent = "No players found."; return; }
+    const ts = tracksOf(MF.who).map(t => D.tracks[t]).filter(Boolean);
+    let g;  // per-half filter needs per-track halves: rebuild from track grids only when whole match; else approximate by tracks mostly in that half
+    const use = MF.half === "all" ? ts : ts.filter(r => r.hn[+MF.half] > r.n / 2);
+    g = sumG(use.map(r => r.g));
+    const tm = ts[0]?.team || "A"; heat(cv, g, tc(tm));
+    const secs = use.reduce((a, r) => a + r.n, 0);
+    note.textContent = `${use.length} track piece${use.length === 1 ? "" : "s"} · ${secs} position samples. ${MF.who.startsWith("c:") ? "Tag this player in the Players tab to merge all his pieces." : ""}`;
+  } else if (MF.kind === "team") {
+    const tm = MF.team; let g;
+    if (MF.poss === "all") g = sumG(hf.map(h => D.team[tm][h]));
+    else { if (MF.half !== "all") note.textContent = "In/out of possession maps cover the whole match."; g = D.teamPoss[tm][MF.poss]; }
+    heat(cv, g, tc(tm));
+  } else if (MF.kind === "avg") {
+    const tm = MF.team, pc = pitchCanvas(cv), { ctx, s, P } = pc; pc.lines();
+    // players: tagged ones of this team; untagged big chains otherwise
+    const groups = tagged.filter(([, p]) => p.team === tm).map(([k]) => ({ id: "p:" + k, name: label(k) }));
+    if (!groups.length) mainChains().filter(k => k.team === tm).slice(0, 11).forEach(k => groups.push({ id: "c:" + k.c, name: "#" + k.c }));
+    const pos = {}, ev = eventsFixed(), touches = {};
+    for (const gp of groups) { let sx = 0, sy = 0, n = 0; for (const t of tracksOf(gp.id)) { const r = D.tracks[t]; if (!r) continue;
+        if (MF.half !== "all") { if (r.hn[+MF.half] <= r.n / 2) continue; } sx += r.sx; sy += r.sy; n += r.n; }
+      if (n) pos[gp.id] = [sx / n, sy / n, gp.name]; }
+    const keyOf = e => { const pk = e._player; if (pk) return "p:" + pk; const c = trackChain(e.track); return c == null ? null : "c:" + c; };
+    const keyTo = e => { const pk = playerOfTrack(e.to_track); if (pk) return "p:" + pk; const c = trackChain(e.to_track); return c == null ? null : "c:" + c; };
+    const links = {};
+    for (const e of ev) { if (e.team !== tm || (MF.half !== "all" && (e.half || D.half(e.t)) !== +MF.half)) continue; const a = keyOf(e); if (a) touches[a] = (touches[a] || 0) + 1;
+      if (e.type === "pass" && e.outcome === "complete") { const b = keyTo(e); if (a && b && a !== b && pos[a] && pos[b]) { const k = [a, b].sort().join("|"); links[k] = (links[k] || 0) + 1; } } }
+    const lk = Object.entries(links).sort((a, b) => b[1] - a[1]).slice(0, 18), lmax = lk[0]?.[1] || 1;
+    ctx.lineCap = "round";
+    for (const [k, n] of lk) { const [a, b] = k.split("|"); ctx.strokeStyle = `rgba(255,255,255,${0.25 + 0.6 * n / lmax})`; ctx.lineWidth = 1 + 7 * n / lmax;
+      ctx.beginPath(); ctx.moveTo(...P(pos[a][0], pos[a][1])); ctx.lineTo(...P(pos[b][0], pos[b][1])); ctx.stroke(); }
+    const tmax = Math.max(1, ...Object.values(touches));
+    for (const [id, [x, y, name]] of Object.entries(pos)) { const r = s * (1.4 + 2.2 * Math.sqrt((touches[id] || 0) / tmax));
+      ctx.fillStyle = tc(tm); ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(...P(x, y), r, 0, 7); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = "#fff"; ctx.font = `600 ${Math.round(s * 2)}px Segoe UI,sans-serif`; ctx.textAlign = "center"; ctx.fillText(name, P(x, y)[0], P(x, y)[1] + r + s * 2.2); }
+    ctx.textAlign = "left";
+    note.textContent = `Dot = average position, size = on-ball actions. Lines = most frequent completed passes between two players (top ${lk.length}).`;
+  } else {  // field tilt: share of final-third actions + who controlled each zone
+    const cnt = { A: 0, B: 0 }, ZX = 6, ZY = 3, Z = { A: new Array(ZX * ZY).fill(0), B: new Array(ZX * ZY).fill(0) };
+    for (const e of eventsFixed()) { if (e.team !== "A" && e.team !== "B" || e.x0 == null || isNaN(+e.x0)) continue;
+      const [x, y] = evAttack(e); if (x > PL * 2 / 3) cnt[e.team]++;
+      // zones drawn with A attacking right: B's actions are turned back to A's direction
+      const xa = e.team === "A" ? x : PL - x, ya = e.team === "A" ? y : PW - y;
+      const zi = Math.min(ZY - 1, Math.max(0, Math.floor(ya / PW * ZY))) * ZX + Math.min(ZX - 1, Math.max(0, Math.floor(xa / PL * ZX)));
+      Z[e.team][zi]++; }
+    const tot = cnt.A + cnt.B || 1, pa = Math.round(cnt.A / tot * 100);
+    const ctx = cv.getContext("2d"); ctx.fillStyle = "#0d1512"; ctx.fillRect(0, 0, cv.width, cv.height);
+    ctx.fillStyle = tc("A"); ctx.fillRect(30, 20, (cv.width - 60) * pa / 100, 46); ctx.fillStyle = tc("B"); ctx.fillRect(30 + (cv.width - 60) * pa / 100, 20, (cv.width - 60) * (100 - pa) / 100, 46);
+    ctx.font = "700 24px Segoe UI,sans-serif"; ctx.fillStyle = "#fff"; ctx.strokeStyle = "#000a"; ctx.lineWidth = 4;
+    for (const [txt, x, al] of [[`${tn("A")} ${pa}%`, 44, "left"], [`${100 - pa}% ${tn("B")}`, cv.width - 44, "right"]]) { ctx.textAlign = al; ctx.strokeText(txt, x, 52); ctx.fillText(txt, x, 52); }
+    ctx.textAlign = "center"; ctx.font = "15px Segoe UI,sans-serif"; ctx.fillStyle = "#93a89c"; ctx.fillText("FIELD TILT · share of on-ball actions in the attacking third", cv.width / 2, 88);
+    const sub = document.createElement("canvas"); sub.width = cv.width; sub.height = 740 * cv.width / 1050;
+    const pc = pitchCanvas(sub), { s: s2, P: P2 } = pc, c2 = pc.ctx;
+    for (let zy = 0; zy < ZY; zy++) for (let zx = 0; zx < ZX; zx++) { const i = zy * ZX + zx, a = Z.A[i], b = Z.B[i], t = a + b; if (!t) continue;
+      const share = a / t, win = share >= 0.55 ? "A" : share <= 0.45 ? "B" : null;
+      c2.fillStyle = win ? tc(win) + "99" : "#ffffff22"; c2.fillRect(...P2(zx * PL / ZX + 0.4, zy * PW / ZY + 0.4), (PL / ZX - 0.8) * s2, (PW / ZY - 0.8) * s2);
+      c2.fillStyle = "#fff"; c2.font = `700 ${Math.round(s2 * 2.6)}px Segoe UI,sans-serif`; c2.textAlign = "center";
+      c2.fillText(`${Math.round(share * 100)}%`, ...P2((zx + 0.5) * PL / ZX, (zy + 0.5) * PW / ZY + 1)); }
+    pc.lines(); ctx.drawImage(sub, 0, 100, cv.width, sub.height * cv.width / sub.width);
+    note.textContent = `${tn("A")} attack left → right. Each zone shows ${tn("A")}'s share of the on-ball actions there; coloured by the team that controlled it (55%+). ${cnt.A + cnt.B} final-third actions in all.`;
+  }
+  $("#msave").onclick = () => { const a = document.createElement("a"); a.href = cv.toDataURL("image/png");
+    a.download = `${tn("A")} v ${tn("B")} - ${MF.kind}.png`.replace(/[^\w .-]+/g, ""); document.body.append(a); a.click(); a.remove(); };
+}
+
+
+function render() { if (!M) return; navBadges();
+  ({ todo: renderTodo, lineup: renderLineup, players: renderPlayers, review: renderReview, watch: renderWatch, maps: renderMaps, stats: renderStats })[tab](); window.scrollTo(0, 0); }
+
+/* ---------- the Windows app: tell its little local server when the window closes ---------- */
+if (location.hostname === "127.0.0.1") addEventListener("pagehide", () => { try { navigator.sendBeacon("/bye"); } catch (e) {} });
+
+/* ---------- install as a desktop app, where the Claude desktop app offers it ---------- */
+(async () => { try { const d = await window.claude?.use?.("desktop"); const st = await d?.install?.state?.();
+  if (st === "available") { const b = $("#inst"); b.hidden = false; b.onclick = () => d.install.request(); } } catch (e) {} })();
+}
 </script>
 </body>
 </html>

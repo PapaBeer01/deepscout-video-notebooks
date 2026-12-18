@@ -5,7 +5,10 @@
 Makes RESULTS_FOLDER/review_pack/ (zip it, or copy the folder):
     manifest.json   players-to-be (stitched tracks), events, per-track stats, team names
     crops/          a few photos of each player-to-be
-    clips/          3-4 s clips of shots, goals and doubtful events
+    clips/          3.5 s clips of shots, goals and doubtful events. A pass or shot is tagged when the ball leaves
+                    the foot: its clip runs 1.5 s before to 2 s after. A tackle, duel, interception, recovery or save
+                    is tagged when the winner has the ball, just after the contest: its clip runs 2.5 s before to 1 s
+                    after, so the contest itself is in the middle. Each event says its window (clip_from, clip_to).
 Open results.zip in the Deep Scout Tagger app: it reads this folder straight from the zip.
 
 Stitching: when the tracker loses a player and starts a new track, the two pieces are joined if the new
@@ -60,7 +63,15 @@ def stitch(tl, pos):
     return chain
 
 
-def build(res, video, max_clips=150, log=print):
+WON_BALL = ("tackle/duel won", "interception", "recovery", "save/block")
+
+
+def clip_window(etype):
+    """Seconds before and after the event's moment that its clip covers."""
+    return (2.5, 1.0) if etype in WON_BALL else (1.5, 2.0)
+
+
+def build(res, video, max_clips=150, log=print, lineup=None, video_start=None):
     res, video = Path(res), Path(video)
     out = res / "review_pack"
     (out / "crops").mkdir(parents=True, exist_ok=True)
@@ -128,7 +139,7 @@ def build(res, video, max_clips=150, log=print):
         crops.setdefault(c, []).append(name)
 
     # clips: goals and shots first, then key actions, then the least certain events
-    clips = {}
+    clips, wins = {}, {}
     if len(ev):
         ev = ev.reset_index().rename(columns={"index": "eid"})
         pri = np.where(ev.type.eq("shot"), 0, np.where(ev.get("key_pass", False) | ev.type.isin(["tackle/duel won", "corner"]), 1, 2))
@@ -138,8 +149,9 @@ def build(res, video, max_clips=150, log=print):
         cw, ch = (min(VW, 1280), min(VH, 720)) if VW >= 1600 else (VW, VH)  # 1080p: a 1280x720 window = 1.5x zoom
         for r in pick.itertuples():
             name = f"e{r.eid}.mp4"
+            pre, post = clip_window(r.type)
             # centre the window on the player in the event, over the clip's 3.5 s (the camera pans)
-            b = tr[(tr.track_id == r.track) & tr.time_s.between(r.t - 1.5, r.t + 2.0)] if pd.notna(r.track) else tr.iloc[:0]
+            b = tr[(tr.track_id == r.track) & tr.time_s.between(r.t - pre, r.t + post)] if pd.notna(r.track) else tr.iloc[:0]
             if len(b) and (cw, ch) != (VW, VH):
                 cx, cy = float(((b.x1 + b.x2) / 2).median() * sc), float(((b.y1 + b.y2) / 2).median() * sc)
                 x0 = int(min(max(0, cx - cw / 2), VW - cw)) // 2 * 2
@@ -147,11 +159,13 @@ def build(res, video, max_clips=150, log=print):
                 vf = f"crop={cw}:{ch}:{x0}:{y0}"
             else:
                 vf = "scale='min(1280,iw)':-2"
-            cmd = ["ffmpeg", "-loglevel", "error", "-y", "-ss", f"{max(0, r.t - 1.5):.2f}", "-i", str(video), "-t", "3.5",
+            t0 = max(0.0, r.t - pre)
+            cmd = ["ffmpeg", "-loglevel", "error", "-y", "-ss", f"{t0:.2f}", "-i", str(video), "-t", f"{r.t + post - t0:.2f}",
                    "-vf", vf, "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
                    "-movflags", "+faststart", str(out / "clips" / name)]
             if subprocess.run(cmd).returncode == 0:
                 clips[int(r.eid)] = name
+                wins[int(r.eid)] = (round(t0 - r.t, 2), post)
 
     # each team's kit as the footage shows it: sample photos of its most-seen players and the shirt colour
     team_photos, kit = {}, {}
@@ -191,11 +205,22 @@ def build(res, video, max_clips=150, log=print):
     evr = recs(ev)
     for e in evr:
         e["clip"] = clips.get(int(e["eid"]))
+        if int(e["eid"]) in wins:
+            e["clip_from"], e["clip_to"] = wins[int(e["eid"])]
     man = dict(version=2, id=f"{video.stem}:{len(tracks)}:{len(evr)}", names=teams.get("names") or {"A": "Team A", "B": "Team B"},
                colours=teams.get("colours") or {"A": kit.get("A", "#2f6fdf"), "B": kit.get("B", "#e0602f")},
                kit=kit, team_photos=team_photos,
                chains=[dict(id=int(c), crops=crops.get(c, [])) for c in keep_chains],
                tracks=tracks, events=evr, track_stats=recs(st), physical=recs(ph))
+    if video_start:  # the check video starts here (a run with a start time): the Tagger plays events at t - video_start
+        man["video_start"] = round(float(video_start), 2)
+    from dsv import lineup as _lineup
+    lu = _lineup.load(lineup or (res / "lineup.json"), log)
+    if lu:  # the lineup the Tagger saved (formation, starting eleven, bench, shirt numbers): the Tagger fills it in
+        man["lineup"] = lu
+        for t in ("A", "B"):
+            if lu[t].get("name"):
+                man["names"][t] = lu[t]["name"]
     (out / "manifest.json").write_text(json.dumps(man))
     log(f"review pack: {len(keep_chains)} players-to-be, {sum(len(v) for v in crops.values())} photos, "
         f"{len(clips)} clips -> {out}")
@@ -207,5 +232,6 @@ if __name__ == "__main__":
     ap.add_argument("results")
     ap.add_argument("video")
     ap.add_argument("--max-clips", type=int, default=150)
+    ap.add_argument("--lineup", default=None, help="lineup.json saved from the Tagger's Lineups tab")
     a = ap.parse_args()
-    build(a.results, a.video, a.max_clips)
+    build(a.results, a.video, a.max_clips, lineup=a.lineup)

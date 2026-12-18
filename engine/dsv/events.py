@@ -4,7 +4,8 @@ Who holds the ball, frame by frame (possession.csv), is cut into "spells": one p
 What happens between two spells is the event:
     same team, ball travelled      -> pass (completed)
     other team, ball travelled     -> pass (failed); the receiver gets an interception
-    other team, ball barely moved  -> tackle / duel won by the new holder
+    other team, ball barely moved  -> tackle / duel won by the new holder, with a guess at the kind
+                                      (duel_kind: tackle, ground duel, aerial duel; see _duel_kind)
     ball heads fast into the goal mouth -> shot (goal if a centre restart follows)
 Each event carries a confidence (how much of the ball path was really seen) so the review tool
 can show only the doubtful ones.
@@ -30,6 +31,19 @@ BALL_FREE = 7.0     # m/s: a ball moving faster than this is in flight, nobody h
 SANDWICH = 1.0      # s: an opponent touch shorter than this inside one team's move is ignored
 DUEL_KEEP = 1.0     # s the winner must keep the ball for a tackle / duel won
 BOX_X, BOX_Y = 16.5, (W / 2 - 20.16, W / 2 + 20.16)
+LONG_BALL = 15.0    # m: a ball that travelled this far in the air into a contest makes it an aerial duel (a guess:
+                    # the video gives no ball height, only that it came a long way, fast)
+
+
+def _duel_kind(prev, a):
+    """tackle: the loser had the ball under control (0.8 s+); aerial duel: the ball arrived as a long ball;
+    ground duel: a short, scrappy contest on the ground."""
+    if prev is not None and np.isfinite(prev["x1"]) and np.isfinite(a["x0"]):
+        d = float(np.hypot(a["x0"] - prev["x1"], a["y0"] - prev["y1"]))
+        dt = max(a["t0"] - prev["t1"], 1e-3)
+        if d >= LONG_BALL and d / dt >= 6 and a["t1"] - a["t0"] < 1.5:
+            return "aerial duel"
+    return "tackle" if a["t1"] - a["t0"] >= 0.8 else "ground duel"
 
 
 def _spells(ps, hold_speed=None):
@@ -164,12 +178,20 @@ def detect(res, log=print):
         tl = pd.read_csv(res / "tracklets.csv")  # stopped is the same player, not a pass
         life = {int(r.track_id): (r.first_s, r.last_s) for r in tl.itertuples()}
     sp = _spells(ps, hs)
-    dead = [(r - 55, r) for r in restarts]  # after a goal until the kick-off: celebrations, not play
+    sp_all = sp  # every spell, for finding the shot of a goal (the dead time below must not hide it)
+    gpath = res / "goals.csv"
+    goals = pd.read_csv(gpath) if gpath.exists() and gpath.stat().st_size > 5 else pd.DataFrame()
+    # after a goal until the kick-off: celebrations and replays, not play. It starts 3 s after the goal itself when
+    # the goal is known (a quick restart can come 40 s after the goal, so a fixed 55 s used to hide the shot)
+    gt = sorted(goals.video_s.tolist()) if len(goals) and "video_s" in goals else []
+    dead = [(max([g + 3 for g in gt if r - 150 < g < r], default=r - 40), r) for r in restarts]
     sp = sp[[not any(a <= t0 <= b for a, b in dead) for t0 in sp.t0]].reset_index(drop=True)
     t, bx, by = ps.time_s.values, ps.ball_x_m.values, ps.ball_y_m.values
     ev = []
     cands = []
-    for a, b in zip(sp.to_dict("records"), sp.iloc[1:].to_dict("records")):
+    R = sp.to_dict("records")
+    for ia, (a, b) in enumerate(zip(R, R[1:])):
+        prev = R[ia - 1] if ia > 0 else None
         half = 1 if a["t1"] < H["k2"] else 2
         if a["t1"] < H["k1"] or a["t1"] > H.get("end", 1e9) or H.get("h1_end", H["k2"]) <= a["t1"] < H["k2"]:
             continue  # before kick-off, half-time break, after the end
@@ -230,12 +252,15 @@ def detect(res, log=print):
             f["rule"] = "x:new_track"
             continue  # the tracker lost the player and started a new track on him
         if not same and d < 3:
-            if b["t1"] - b["t0"] < DUEL_KEEP or a["t1"] - a["t0"] < 0.8 or gap > 0.6:
+            kind = _duel_kind(prev, a)
+            f["duel_kind"] = kind
+            if b["t1"] - b["t0"] < DUEL_KEEP or gap > 1.2 or (kind == "tackle" and gap > 0.6):
                 f["rule"] = "x:fifty_fifty"
                 continue  # a 50-50 that nobody really won
             ev.append(dict(t=round(b["t0"], 2), half=half, type="tackle/duel won", team=b["team"], track=b["track"],
                            to_track=a["track"], x0=b["x0"], y0=b["y0"], x1=b["x0"], y1=b["y0"], outcome="won",
-                           progressive=False, into_box=False, dist_to_goal=None, conf=conf, cid=f["cid"]))
+                           progressive=False, into_box=False, dist_to_goal=None,
+                           conf=conf if kind == "tackle" else round(conf * 0.8, 2), cid=f["cid"], duel_kind=kind))
             f["rule"] = "duel"
             continue
         d0, d1 = _goal_dist(a["x1"], a["y1"], right), _goal_dist(b["x0"], b["y0"], right)
@@ -280,8 +305,8 @@ def detect(res, log=print):
             "into_box", "dist_to_goal", "conf", "cid"]
     e = pd.DataFrame(ev, columns=None if ev else cols).sort_values("t").reset_index(drop=True)  # no events: empty table
     e.loc[e.outcome == "goal", "outcome"] = "saved/blocked"
-    gpath = res / "goals.csv"
-    goals = pd.read_csv(gpath) if gpath.exists() and gpath.stat().st_size > 5 else pd.DataFrame()
+    if "duel_kind" not in e:
+        e["duel_kind"] = None
     for g in goals.to_dict("records"):
         r = min((x for x in restarts if x > g["video_s"]), default=g["video_s"] + 60)
         right = _attack_right(g["team"], g["half"], H)
@@ -293,9 +318,14 @@ def detect(res, log=print):
             tg = float(w.time_s[grp == grp.iloc[-1]].iloc[0])
         else:
             tg = r - 10
-        cand = sp[(sp.team == g["team"]) & (sp.t1 < tg) & (sp.t1 > r - 150)].copy()
+        cand = sp_all[(sp_all.team == g["team"]) & (sp_all.t1 < tg) & (sp_all.t1 > r - 150)].copy()
         cand = cand[[np.isfinite(x) and _goal_dist(x, y, right) < 35 for x, y in zip(cand.x1, cand.y1)]]
-        if not len(cand):
+        if not len(cand):  # no attacking spell seen near goal: still record the goal, on the goal-mouth moment
+            e = pd.concat([e, pd.DataFrame([dict(t=round(tg, 2), half=g["half"], type="shot", team=g["team"], track=None,
+                                                 to_track=None, x0=g.get("shot_x"), y0=g.get("shot_y"), x1=L if right else 0.0,
+                                                 y1=W / 2, outcome="goal", progressive=False, into_box=False, dist_to_goal=None,
+                                                 conf=0.3, cid=-1)])]).sort_values("t").reset_index(drop=True)
+            log(f"goal at video {tg / 60:.1f} min recorded without a shooter: pick the player in the Tagger")
             continue
         a = cand.iloc[-1]
         prev = e[(e.type == "shot") & (e.team == g["team"]) & (e.t.between(a.t1 - 1, a.t1 + 3))]
@@ -334,6 +364,8 @@ def detect(res, log=print):
         shots=g.apply(lambda d: (d.type == "shot").sum()),
         goals=g.apply(lambda d: ((d.type == "shot") & (d.outcome == "goal")).sum()),
         tackles_won=g.apply(lambda d: (d.type == "tackle/duel won").sum()),
+        aerial_duels_won=g.apply(lambda d: ((d.type == "tackle/duel won") & (d.duel_kind == "aerial duel")).sum()),
+        ground_duels_won=g.apply(lambda d: ((d.type == "tackle/duel won") & (d.duel_kind == "ground duel")).sum()),
         interceptions=g.apply(lambda d: (d.type == "interception").sum()),
         saves_blocks=g.apply(lambda d: (d.type == "save/block").sum()),
     ))

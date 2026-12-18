@@ -57,10 +57,13 @@ def _kickoffs(o):
         a, b = g.x_m[g.team == "A"], g.x_m[g.team == "B"]
         if len(a) < 4 or len(b) < 4 or len(a) + len(b) < 12 or g.x_m.max() - g.x_m.min() < 20:
             continue
-        l = ((a < 53.5).mean() + (b > 51.5).mean()) / 2
-        r = ((a > 51.5).mean() + (b < 53.5).mean()) / 2
-        if max(l, r) >= 0.97:
-            out.append((g.time_s.iloc[0], "L" if l > r else "R"))
+        # every player in his own half (one stray allowed: one wrongly coloured player or a referee counted as a
+        # player used to stop a goal's kick-off from being seen, and with it the goal)
+        wl = int((a >= 53.5).sum() + (b <= 51.5).sum())
+        wr = int((a <= 51.5).sum() + (b >= 53.5).sum())
+        n = len(a) + len(b)
+        if min(wl, wr) <= (1 if n >= 14 else 0):
+            out.append((g.time_s.iloc[0], "L" if wl < wr else "R"))
     return pd.DataFrame(out, columns=["t", "side"])
 
 

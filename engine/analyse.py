@@ -38,6 +38,7 @@ def main():
     ap.add_argument("--pitch-model", default=None,
                     help="Stage 2: Roboflow pitch keypoint model id (runs on your PC); adds metres, possession, radar")
     ap.add_argument("--pitch-yolo", default=None, help="Stage 2 with our own pitch model (weights .pt), runs locally")
+    ap.add_argument("--lineup", default=None, help="lineup.json saved from the Tagger's Lineups tab: names and numbers go into results.zip")
     ap.add_argument("--model", default=None, help="player detector weights for --detector custom (default models/players_best.pt)")
     ap.add_argument("--imgsz-det", type=int, default=None, help="detector input size (e.g. 1280 for the 1280 model)")
     ap.add_argument("--no-openvino-export", action="store_true")
@@ -99,7 +100,7 @@ def main():
                 print(f"events skipped: {e}")
             try:
                 from dsv import review_pack
-                review_pack.build(out, video)
+                review_pack.build(out, video, lineup=a.lineup, video_start=S["range"][0] / S["fps"])
             except Exception as e:
                 print(f"review pack skipped: {e}")
         if not a.no_video:
