@@ -315,7 +315,15 @@ let _chains = null, _tk = null;
 const chainTracks = () => _chains ||= M.tracks.reduce((m, t) => ((m[t.chain] ||= []).push(t), m), {});
 const trackChain = id => (_tk ||= Object.fromEntries(M.tracks.map(t => [t.id, t.chain])))[id];
 const playerOfTrack = id => { const c = trackChain(id); return c == null ? null : S.chainPlayer[c] || null; };
-const label = pk => { const p = S.players[pk]; return p ? (p.number ? "#" + p.number + " " : "") + (p.name || "Player") : ""; };
+const label = pk => { const p = S.players[pk]; if (!p) return "";
+  const base = (p.number ? "#" + p.number + " " : "") + (p.name || "Player"), nm = (p.name || "").trim().toLowerCase();
+  if (!nm) return base;
+  const twins = Object.keys(S.players).filter(k => S.players[k].team === p.team && (S.players[k].name || "").trim().toLowerCase() === nm);
+  if (twins.length < 2) return base;  // same name twice on one team (two L. Martinez): add the position, and a count if even that is the same
+  const tag = q => q.pos && q.pos !== "SUB" ? q.pos : q.starter === false ? "sub" : "";
+  const same = twins.filter(k => S.players[k].number === p.number && tag(S.players[k]) === tag(p));
+  const extra = [tag(p), same.length > 1 ? "player " + (same.indexOf(pk) + 1) : ""].filter(Boolean).join(", ");
+  return extra ? base + " (" + extra + ")" : base; };
 const trackName = id => { const pk = playerOfTrack(id); return pk ? label(pk) : id == null ? "—" : "unknown (track " + id + ")"; };
 const goals = () => M.events.filter(e => e.type === "shot" && e.outcome === "goal");
 const clips = () => M.events.filter(e => e.clip);
@@ -448,30 +456,78 @@ function lineupOf(t) {  // your saved lineup, or the one the video run brought (
   l.bench = (l.bench || []).map(b => Object.assign({ number: "", name: "" }, b)); while (l.bench.length < 9) l.bench.push({ number: "", name: "" });
   return l;
 }
+let LPT = { t: "A", i: null };  // which team the lineup pitch shows, and the spot being picked
+function lineupSwap(L, t, i, v) {  // put the chosen player (another starter, or a bench player) into starting spot i
+  const [kind, js] = String(v || "").split(":"), j = +js, xi = L[t].xi;
+  if (!xi[i] || !(j >= 0)) return;
+  if (kind === "xi" && j !== i && xi[j]) { [xi[i], xi[j]] = [xi[j], xi[i]];
+    for (const b of L[t].bench) { if (String(b.on_for) === String(i)) b.on_for = String(j); else if (String(b.on_for) === String(j)) b.on_for = String(i); } }
+  if (kind === "bench" && L[t].bench[j]) { const b = L[t].bench[j], s = xi[i];
+    xi[i] = { number: b.number, name: b.name, pk: b.pk }; L[t].bench[j] = { number: s.number, name: s.name, pk: s.pk, on_for: "", on_min: "" };
+    for (const x of L[t].bench) if (String(x.on_for) === String(i) && x !== L[t].bench[j]) x.on_for = ""; }
+}
 function renderLineup() {
   const L = { A: lineupOf("A"), B: lineupOf("B") };
-  const row = (t, kind, i, p, pos) => `<div class="row" style="margin:0 0 6px;flex-wrap:nowrap"><span class="mute small" style="width:42px">${esc(pos)}</span>
+  const posSel = (t, i) => { const nm = slotNames(L[t].formation);
+    return `<select data-swap="${t}" data-i="${i}" aria-label="Position" style="width:74px;padding:4px">${nm.map((n, j) => `<option value="${j}" ${j === i ? "selected" : ""}>${esc(n)}</option>`).join("")}</select>`; };
+  const subBits = (t, i, p) => { const nm = slotNames(L[t].formation);
+    return `<select data-t="${t}" data-k="bench" data-i="${i}" data-f="on_for" aria-label="Came on for" style="width:120px;padding:4px"><option value="">Came on for…</option>${L[t].xi.map((q, j) => `<option value="${j}" ${String(p.on_for ?? "") === String(j) ? "selected" : ""}>${esc(nm[j] + " " + (q.number ? "#" + q.number + " " : "") + (q.name || ""))}</option>`).join("")}</select>
+    <input type="text" inputmode="numeric" data-t="${t}" data-k="bench" data-i="${i}" data-f="on_min" value="${esc(p.on_min || "")}" placeholder="Min" aria-label="Minute he came on" style="width:52px">`; };
+  const row = (t, kind, i, p, pos) => `<div class="row" style="margin:0 0 6px;flex-wrap:nowrap">${kind === "xi" ? posSel(t, i) : `<span class="mute small" style="width:42px">${esc(pos)}</span>`}
     <input type="text" inputmode="numeric" data-t="${t}" data-k="${kind}" data-i="${i}" data-f="number" value="${esc(p.number)}" placeholder="No." aria-label="${esc(pos)} shirt number" style="width:58px">
-    <input type="text" data-t="${t}" data-k="${kind}" data-i="${i}" data-f="name" value="${esc(p.name)}" placeholder="Name" aria-label="${esc(pos)} name" style="flex:1"></div>`;
+    <input type="text" data-t="${t}" data-k="${kind}" data-i="${i}" data-f="name" value="${esc(p.name)}" placeholder="Name" aria-label="${esc(pos)} name" style="flex:1">${kind === "bench" ? subBits(t, i, p) : ""}</div>`;
+  const pt = L[LPT.t] ? LPT.t : "A";
+  const bigPitch = () => { const t = pt, f = L[t].formation, xy = slotXY(f), nm = slotNames(f), W = "#ffffffb0";
+    const lines = `<rect x="0" y="0" width="105" height="68" fill="#1b5e35"/>${Array.from({ length: 10 }, (_, i) => i % 2 ? `<rect x="${i * 10.5}" y="0" width="10.5" height="68" fill="#1d6639"/>` : "").join("")}
+      <g fill="none" stroke="${W}" stroke-width="0.35"><rect x="0.5" y="0.5" width="104" height="67"/><line x1="52.5" y1="0.5" x2="52.5" y2="67.5"/><circle cx="52.5" cy="34" r="9.15"/>
+      <rect x="0.5" y="13.84" width="16" height="40.32"/><rect x="88.5" y="13.84" width="16" height="40.32"/><rect x="0.5" y="24.84" width="5" height="18.32"/><rect x="99.5" y="24.84" width="5" height="18.32"/>
+      <path d="M16.5 26.7 A9.15 9.15 0 0 1 16.5 41.3"/><path d="M88.5 26.7 A9.15 9.15 0 0 0 88.5 41.3"/><rect x="-1.5" y="30.34" width="2" height="7.32"/><rect x="104.5" y="30.34" width="2" height="7.32"/></g>
+      <g fill="${W}"><circle cx="52.5" cy="34" r="0.5"/><circle cx="11" cy="34" r="0.5"/><circle cx="94" cy="34" r="0.5"/></g>`;
+    const spots = xy.map(([x, y], i) => { const p = L[t].xi[i], on = LPT.i === i, cx = (3 + x * 99).toFixed(1), cy = (4 + y * 60).toFixed(1);
+      const nmTxt = p.name ? p.name.split(" ").slice(-1)[0] : "—";
+      return `<g class="spot" data-spot="${i}" style="cursor:pointer" role="button" tabindex="0" aria-label="${esc(nm[i])}: ${esc(p.name || "empty")}">
+        <circle cx="${cx}" cy="${cy}" r="${on ? 3.9 : 3.3}" fill="${esc(tc(t))}" stroke="${on ? "#ffd23f" : "#fff"}" stroke-width="${on ? 0.9 : 0.5}"/>
+        <text x="${cx}" y="${(+cy + 1.1).toFixed(1)}" text-anchor="middle" font-size="3" font-weight="700" fill="#000">${esc(p.number || nm[i])}</text>
+        <text x="${cx}" y="${(+cy + 6.6).toFixed(1)}" text-anchor="middle" font-size="2.5" fill="#fff" stroke="#0008" stroke-width="0.25" paint-order="stroke">${esc(nmTxt)}</text>
+        <text x="${cx}" y="${(+cy - 4.3).toFixed(1)}" text-anchor="middle" font-size="1.9" fill="#ffffffc0">${esc(nm[i])}</text></g>`; }).join("");
+    const pick = LPT.i != null && L[t].xi[LPT.i] ? (() => { const i = LPT.i, cur = L[t].xi[i];
+      const opt = (v, p, where) => `<option value="${v}" ${v === "xi:" + i ? "selected" : ""}>${esc((p.number ? "#" + p.number + " " : "") + (p.name || "(empty)") + " · " + where)}</option>`;
+      return `<div class="row" style="margin:10px 0 0"><label for="spsel"><b>Who plays ${esc(nm[i])}?</b></label>
+        <select id="spsel" style="flex:1;min-width:200px">${L[t].xi.map((p, j) => (p.name || p.number || j === i) ? opt("xi:" + j, p, nm[j]) : "").join("")}
+        ${L[t].bench.map((p, j) => (p.name || p.number) ? opt("bench:" + j, p, "bench") : "").join("")}</select>
+        <button class="btn small" id="spx">Close</button></div><p class="mute small" style="margin:6px 0 0">Picking someone swaps them with ${esc(cur.name || "this spot")}. A bench player moves into the eleven and the starter moves to the bench.</p>`; })()
+      : `<p class="mute small" style="margin:10px 0 0">Tap a player on the pitch to choose who plays in that spot.</p>`;
+    return `<div class="kit" style="margin:14px 0"><div class="row" style="margin:0 0 8px">${["A", "B"].map(x => `<button class="btn small ${x === t ? "go" : ""}" data-pt="${x}"><span class="chip" style="background:${esc(tc(x))}"></span> ${esc(tn(x))}</button>`).join("")}
+      <span class="mute small">${esc(tn(t))} · ${esc(f)}, attacking left to right</span></div>
+      <svg viewBox="-2 -1 109 70" style="width:100%;max-width:760px;display:block;margin:0 auto;border-radius:10px" role="group" aria-label="${esc(tn(t))} lineup on the pitch">${lines}${spots}</svg>${pick}</div>`; };
   const mini = t => { const f = L[t].formation, xy = slotXY(f), nm = slotNames(f);
     return `<div class="pitch" style="margin:10px 0;box-shadow:none">${xy.map(([x, y], i) => { const p = L[t].xi[i];
       return `<span style="position:absolute;left:${x * 100}%;top:${y * 100}%;transform:translate(-50%,-50%);text-align:center;font-size:12px;line-height:1.1">
         <b style="display:inline-grid;place-items:center;width:28px;height:28px;border-radius:50%;background:${esc(tc(t))};color:#000;border:2px solid #fff">${esc(p.number || "·")}</b><br>${esc(p.name ? p.name.split(" ").slice(-1)[0] : nm[i])}</span>`; }).join("")}</div>`; };
   $("#app").innerHTML = `
-  <p class="hint">Type each team's formation, starting eleven and bench with shirt numbers. Paste works too: one player per line, number then name, goalkeeper first, the eleven starters in formation order, then the bench. <b>Save lineups</b> adds everyone as players, so naming the cards is a pick from a list. <b>Suggest who is who</b> then matches the tracks to the starters by where they stood at kick-off (their formation spots), and after that by where they played. Once a track has a name, every action the tracker gave that track counts for that player.</p>
-  <div class="row"><button class="btn go" id="lusave">Save lineups</button><button class="btn" id="lusug">Suggest who is who</button><button class="btn" id="luexp">Save lineup file for the video run</button><label class="btn">Load lineup file<input type="file" id="luimp" accept=".json" hidden></label><span id="lumsg" class="mute small"></span></div>
-  ${M.lineup && !S.lineup ? `<p class="small" style="color:var(--warn)">Filled in from the lineup the video run brought. Check it and press Save lineups.</p>` : ""}
+  <p class="hint">Pick each team's formation, then type every starter with their shirt number and set the position box next to each one to where they really played (changing it swaps the two players). Add the bench, and for anyone who came on, who they replaced and the minute. Paste works too: one player per line, number then name. <b>Save and name players</b> then names the tracks for you: each starter's spot at kick-off picks their first track, and the program follows them through the match by their area, never giving one player two tracks at the same moment. Substitutes take over their spot from the minute you give. Every action in a named track counts for that player. Check the Players tab and change any card that's wrong; your own picks are never overwritten.</p>
+  <div class="row"><button class="btn go" id="lusave">Save and name players</button><button class="btn" id="luundo">Undo automatic names</button><button class="btn" id="luexp">Save lineup file for the video run</button><label class="btn">Load lineup file<input type="file" id="luimp" accept=".json" hidden></label><span id="lumsg" class="mute small"></span></div>
+  ${M.lineup && !S.lineup ? `<p class="small" style="color:var(--warn)">Filled in from the lineup the video run brought. Check it and press Save and name players.</p>` : ""}
+  ${bigPitch()}
   <div class="teams">${["A", "B"].map(t => { const nm = slotNames(L[t].formation);
     return `<div class="kit"><div class="row" style="margin:0 0 8px"><span class="chip" style="background:${esc(tc(t))}"></span><b style="flex:1">${esc(tn(t))}</b>
       <select data-form="${t}" aria-label="${esc(tn(t))} formation">${FORMATIONS.map(f => `<option ${f === L[t].formation ? "selected" : ""}>${f}</option>`).join("")}</select></div>
-      ${mini(t)}
       <details><summary class="small mute" style="cursor:pointer;margin-bottom:8px">Paste a list instead</summary><textarea data-paste="${t}" rows="6" style="width:100%;background:#0a110e;color:inherit;border:1px solid var(--line);border-radius:8px;padding:8px" placeholder="23 Emiliano Martinez&#10;26 Nahuel Molina&#10;…"></textarea>
         <button class="btn small" data-dopaste="${t}">Fill from the list</button></details>
       <p class="small" style="margin:10px 0 6px"><b>Starting eleven</b></p>${L[t].xi.map((p, i) => row(t, "xi", i, p, nm[i])).join("")}
       <p class="small" style="margin:12px 0 6px"><b>Bench</b></p>${L[t].bench.map((p, i) => row(t, "bench", i, p, "SUB")).join("")}
       <button class="btn small" data-addb="${t}">+ Bench player</button></div>`; }).join("")}</div>
   <div id="lusugs"></div>`;
-  const collect = () => { $("#app").querySelectorAll("input[data-t]").forEach(i => { const d = i.dataset; L[d.t][d.k][+d.i][d.f] = i.value.trim(); }); };
+  $("#app").querySelectorAll("[data-pt]").forEach(b => b.onclick = () => { collect(); LPT = { t: b.dataset.pt, i: null }; renderLineup(); });
+  $("#app").querySelectorAll("[data-spot]").forEach(g => { const go = () => { collect(); LPT = { t: pt, i: +g.dataset.spot }; renderLineup(); };
+    g.onclick = go; g.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } }; });
+  const sp = $("#spsel"); if (sp && sp.dataset !== undefined) sp.onchange = () => { collect(); lineupSwap(L, pt, LPT.i, sp.value); S.lineup = Object.assign(S.lineup || {}, { [pt]: L[pt] }); save(); renderLineup(); };
+  const spx = $("#spx"); if (spx) spx.onclick = () => { LPT = { t: pt, i: null }; renderLineup(); };
+  const collect = () => { $("#app").querySelectorAll("input[data-t],select[data-t]").forEach(i => { const d = i.dataset; if (L[d.t]?.[d.k]?.[+d.i]) L[d.t][d.k][+d.i][d.f] = i.value.trim(); }); };
+  $("#app").querySelectorAll("[data-swap]").forEach(sl => sl.onchange = () => { collect(); const t = sl.dataset.swap, i = +sl.dataset.i, j = +sl.value;
+    const xi = L[t].xi; [xi[i], xi[j]] = [xi[j], xi[i]];
+    for (const b of L[t].bench) { if (String(b.on_for) === String(i)) b.on_for = String(j); else if (String(b.on_for) === String(j)) b.on_for = String(i); }
+    S.lineup = Object.assign(S.lineup || {}, { [t]: L[t] }); save(); renderLineup(); });
   $("#app").querySelectorAll("[data-form]").forEach(sl => sl.onchange = () => { collect(); L[sl.dataset.form].formation = sl.value; S.lineup = Object.assign(S.lineup || {}, { [sl.dataset.form]: L[sl.dataset.form] }); save(); renderLineup(); });
   $("#app").querySelectorAll("[data-addb]").forEach(b => b.onclick = () => { collect(); const t = b.dataset.addb; L[t].bench.push({ number: "", name: "" }); S.lineup = Object.assign(S.lineup || {}, L); save(); renderLineup(); });
   $("#app").querySelectorAll("[data-dopaste]").forEach(b => b.onclick = () => { collect(); const t = b.dataset.dopaste;
@@ -481,25 +537,33 @@ function renderLineup() {
     L[t].xi = Array.from({ length: 11 }, (_, i) => lines[i] || { number: "", name: "" }); L[t].bench = lines.slice(11);
     while (L[t].bench.length < 9) L[t].bench.push({ number: "", name: "" });
     S.lineup = Object.assign(S.lineup || {}, L); save(); renderLineup(); toast(`${Math.min(11, lines.length)} starters and ${Math.max(0, lines.length - 11)} on the bench`); });
-  $("#lusave").onclick = () => { collect(); const n = syncLineup(L); render(); toast(n ? `Lineups saved: ${n} players ready to pick` : "Lineups saved"); };
-  $("#lusug").onclick = async () => { collect(); syncLineup(L); $("#lumsg").textContent = "Reading positions…"; const r = await suggestFromLineup(); $("#lumsg").textContent = "";
-    if (tab === "lineup") { renderLineup(); showSugs(r); } };
+  $("#lusave").onclick = async () => { collect(); const n = syncLineup(L); $("#lumsg").textContent = "Naming players…";
+    const r = await autoAssign(); $("#lumsg").textContent = "";
+    if (tab === "lineup") { renderLineup(); }
+    toast(r.tracks ? `${n} players saved, ${r.tracks} tracks named` : n ? `Lineups saved: ${n} players. No tracks named: the results file needs positions.csv` : "Lineups saved"); };
+  $("#luundo").onclick = () => { const k = undoAuto(); save(); renderLineup(); toast(k ? `${k} automatic names removed` : "No automatic names to remove"); };
   $("#luexp").onclick = () => { collect(); syncLineup(L); const base = `${tn("A")} v ${tn("B")}`.replace(/[^\w .-]+/g, "");
     saveFile(`${base} - lineup.json`, JSON.stringify({ version: 1, match: KEY, teams: { A: { name: tn("A"), ...L.A }, B: { name: tn("B"), ...L.B } } }, null, 1)); };
   $("#luimp").onchange = async e => { const f = e.target.files[0]; if (!f) return; try { const d = JSON.parse(await f.text()), T = d.teams || d;
       const l = {}; for (const t of ["A", "B"]) if (T[t]) l[t] = { formation: T[t].formation, xi: T[t].xi || [], bench: T[t].bench || [] };
       S.lineup = Object.assign(S.lineup || {}, l); save(); renderLineup(); toast("Lineup file loaded. Check it and press Save lineups"); } catch (er) { toast("That isn't a lineup file"); } };
-  if (Object.keys(S.sug || {}).length) showSugs(null);
+  showAuto();
 }
 function syncLineup(L) {  // every named or numbered player in the lineup becomes (or updates) a player you can pick
   let n = 0;
   for (const t of ["A", "B"]) {
     const nm = slotNames(L[t].formation);
     const all = L[t].xi.map((p, i) => ({ p, pos: nm[i], start: true })).concat(L[t].bench.map(p => ({ p, pos: "SUB", start: false })));
+    const claimed = new Set();  // one lineup row = one player, even when two rows share a name
+    const lc = s => (s || "").trim().toLowerCase();
     for (const { p, pos, start } of all) { if (!p.name && !p.number) { delete p.pk; continue; }
-      let pk = p.pk && S.players[p.pk]?.team === t ? p.pk : null;
-      pk ||= Object.keys(S.players).find(k => S.players[k].team === t && ((p.number && S.players[k].number === p.number) || (p.name && S.players[k].name?.toLowerCase() === p.name.toLowerCase())));
+      let pk = p.pk && S.players[p.pk]?.team === t && !claimed.has(p.pk) ? p.pk : null;
+      const open = k => S.players[k].team === t && !claimed.has(k);
+      if (!pk && p.number) pk = Object.keys(S.players).find(k => open(k) && S.players[k].number === p.number)
+        || Object.keys(S.players).find(k => open(k) && !S.players[k].number && p.name && lc(S.players[k].name) === lc(p.name));
+      if (!pk && !p.number && p.name) { const m = Object.keys(S.players).filter(k => open(k) && lc(S.players[k].name) === lc(p.name)); if (m.length === 1) pk = m[0]; }
       if (!pk) pk = "p" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+      claimed.add(pk);
       S.players[pk] = Object.assign(S.players[pk] || { team: t }, { name: p.name || S.players[pk]?.name || "", number: p.number || S.players[pk]?.number || "", pos, starter: start });
       p.pk = pk; n++; }
     L[t].bench = L[t].bench.filter((b, i) => b.name || b.number || i < 9);
@@ -555,6 +619,86 @@ async function suggestFromLineup() {
   S.sug = out; save();
   return Object.keys(out).length;
 }
+function undoAuto() {  // remove the names the automatic run gave; names you picked yourself stay
+  let k = 0;
+  for (const [c, a] of Object.entries(S.auto || {})) if (S.chainPlayer[c] === a.pk) { delete S.chainPlayer[c]; k++; }
+  S.auto = {}; return k;
+}
+async function autoAssign() {
+  undoAuto();
+  const out = { tracks: 0, kick: 0, follow: 0 };
+  await suggestFromLineup();  // shirt number, then each starter's kick-off spot -> their first track
+  for (const [c, sg] of Object.entries(S.sug || {})) { if (S.chainPlayer[c] || S.gone[c] || !S.players[sg.pk]) continue;
+    S.chainPlayer[c] = sg.pk; S.auto[c] = { pk: sg.pk, why: sg.why }; out.kick++; }
+  S.sug = {};
+  const D = await mapData().catch(() => ({ none: true }));
+  if (!D.none) out.follow = followLineup(D);
+  out.tracks = out.kick + out.follow; S.autoRun = out; save(); return out;
+}
+function followLineup(D) {
+  // Each starting spot is one person through the match. Tracks the tracker lost and picked up again are joined on to the spot
+  // whose player was last seen close to where the new track starts (no faster than a sprint), and a spot never holds two tracks
+  // at the same moment. When nothing lines up in time, the nearest spot by area (within 20 m) takes it.
+  // A substitute owns the spot from the minute you gave.
+  const C = chainTracks(), H = D.H || {};
+  const clock = m => { if (m === "" || m == null || !(+m >= 0)) return null; m = +m;
+    return H.k2 != null && m > 45 ? H.k2 + (m - 45) * 60 : (H.k1 || 0) + m * 60; };
+  const info = c => { let sx = 0, sy = 0, n = 0, s = null, e = null; const iv = [];
+    for (const tr of C[c] || []) { const d = D.tracks[String(tr.id)]; if (!d || !d.n) continue; sx += d.sx; sy += d.sy; n += d.n; iv.push([d.t0, d.t1]);
+      if (!s || d.t0 < s.t) s = { t: d.t0, x: d.fx, y: d.fy }; if (!e || d.t1 > e.t) e = { t: d.t1, x: d.lx, y: d.ly }; }
+    return n ? { x: sx / n, y: sy / n, n, iv, s, e } : null; };
+  const clash = (a, b) => a.some(([s, e]) => b.some(([s2, e2]) => s < e2 - 0.5 && s2 < e - 0.5));
+  const reach = gap => 6 + 8 * Math.max(0, gap);  // metres a player can cover in that gap
+  let k = 0;
+  for (const t of ["A", "B"]) {
+    const l = S.lineup?.[t]; if (!l) continue;
+    const nm = slotNames(l.formation), xy = slotXY(l.formation);
+    const slots = l.xi.map((p, i) => ({ i, pk: p.pk && S.players[p.pk] ? p.pk : null, pos: nm[i], subs: [], iv: [], pieces: [], sx: 0, sy: 0, n: 0 }));
+    for (const b of l.bench || []) { const s = slots[+b.on_for], at = clock(b.on_min);
+      if (b.pk && S.players[b.pk] && b.on_for !== "" && b.on_for != null && s && at != null) s.subs.push({ at, pk: b.pk }); }
+    slots.forEach(s => s.subs.sort((a, b) => a.at - b.at));
+    const who = (s, tm) => { let pk = s.pk; for (const x of s.subs) if (tm >= x.at) pk = x.pk; return pk; };
+    const slotOf = {}; slots.forEach(s => { if (s.pk) slotOf[s.pk] = s; s.subs.forEach(x => slotOf[x.pk] = s); });
+    const add = (s, f) => { s.iv.push(...f.iv); s.pieces.push(f); s.sx += f.x * f.n; s.sy += f.y * f.n; s.n += f.n; };
+    const free = [];
+    for (const kc of mainChains().filter(kc => kc.team === t)) { const inf = info(kc.c); if (!inf) continue;
+      const s = slotOf[S.chainPlayer[kc.c]];
+      if (s) add(s, inf); else if (!S.chainPlayer[kc.c] && !S.gone[kc.c] && kc.seen >= 2) free.push({ c: kc.c, ...inf }); }
+    free.sort((a, b) => a.s.t - b.s.t);  // in time order, so each spot grows forward through the match
+    const fit = (s, f) => {  // how well track f carries on from (or leads into) what spot s already holds; lower is better
+      // only the spot's last track before this one, and its first track after it, count
+      let prev = null, next = null;
+      for (const p of s.pieces) { if (p.e.t <= f.s.t + 0.5 && (!prev || p.e.t > prev.e.t)) prev = p; if (p.s.t >= f.e.t - 0.5 && (!next || p.s.t < next.s.t)) next = p; }
+      let best = Infinity;
+      if (prev) { const g = f.s.t - prev.e.t, d = Math.hypot(prev.e.x - f.s.x, prev.e.y - f.s.y); if (g <= 120 && d <= reach(g)) best = Math.min(best, d / reach(g)); }
+      if (next) { const g = next.s.t - f.e.t, d = Math.hypot(f.e.x - next.s.x, f.e.y - next.s.y); if (g <= 120 && d <= reach(g)) best = Math.min(best, d / reach(g)); }
+      return best; };
+    for (const f of free) {
+      const ok = slots.filter(s => !clash(s.iv, f.iv));
+      let hit = ok.map(s => ({ s, d: fit(s, f) })).filter(o => o.d < Infinity).sort((a, b) => a.d - b.d)[0], why = "followed on from the %s's last track";
+      if (!hit) { hit = ok.map(s => { const [cx, cy] = s.n ? [s.sx / s.n, s.sy / s.n] : [xy[s.i][0] * PL, xy[s.i][1] * PW]; return { s, d: Math.hypot(cx - f.x, cy - f.y) }; })
+        .filter(o => o.d <= 20).sort((a, b) => a.d - b.d)[0]; why = "played in the %s area"; }
+      if (!hit) continue;
+      const mid = (f.s.t + f.e.t) / 2, pk = who(hit.s, mid); if (!pk || !S.players[pk]) continue;
+      S.chainPlayer[f.c] = pk; S.auto[f.c] = { pk, why: why.replace("%s", hit.s.pos) }; add(hit.s, f); k++;
+    }
+  }
+  return k;
+}
+function showAuto() {
+  const box = $("#lusugs"); if (!box) return;
+  const r = S.autoRun, mine = Object.entries(S.auto || {}).filter(([c, a]) => S.chainPlayer[c] === a.pk);
+  if (!r || !mine.length) { box.innerHTML = r ? '<p class="mute" style="margin-top:16px">No tracks named: the lineup needs names, and the results file needs positions.csv.</p>' : ""; return; }
+  const C = chainTracks(), per = {};
+  for (const [c, a] of mine) { const p = per[a.pk] ||= { n: 0, s: 0 }; p.n++; p.s += (C[c] || []).reduce((x, tr) => x + tr.seen, 0); }
+  const left = t => mainChains().filter(kc => kc.team === t && kc.seen >= 2 && !S.chainPlayer[kc.c] && !S.gone[kc.c]).length;
+  box.innerHTML = `<h3 style="margin:22px 0 4px">Players named from your lineup</h3>
+    <p class="hint">${mine.length} tracks named: ${r.kick} from kick-off spots, ${r.follow} by following each player through the match. Check the Players tab and change any card that's wrong.</p>
+    <div class="teams">${["A", "B"].map(t => `<div class="kit"><div class="row" style="margin:0 0 8px"><span class="chip" style="background:${esc(tc(t))}"></span><b>${esc(tn(t))}</b></div>
+      ${Object.entries(per).filter(([pk]) => S.players[pk]?.team === t).sort((a, b) => (+S.players[a[0]].number || 99) - (+S.players[b[0]].number || 99))
+        .map(([pk, p]) => `<div class="small" style="margin:0 0 4px">${esc(label(pk))} <span class="mute">· ${p.n} track${p.n > 1 ? "s" : ""}, ${(p.s / 60).toFixed(1)} min</span></div>`).join("") || '<p class="mute small">None yet</p>'}
+      <p class="mute small" style="margin-top:8px">${left(t)} tracks still unnamed (too short, or nobody free in that area at that time)</p></div>`).join("")}</div>`;
+}
 function showSugs(count) {
   const box = $("#lusugs"); if (!box) return;
   const list = Object.entries(S.sug || {}).filter(([c, s]) => S.players[s.pk] && !S.chainPlayer[c] && !S.gone[c]);
@@ -585,7 +729,7 @@ function renderPlayers() {
     Object.entries(S.players).filter(([, p]) => p.team === team).sort((a, b) => (+a[1].number || 99) - (+b[1].number || 99))
       .map(([k]) => `<option value="${k}">${esc(label(k))}</option>`).join("");
   $("#app").innerHTML = `
-  ${Object.keys(S.sug || {}).length ? "" : `<p class="hint">Tip: enter the lineups on the <b>Lineups</b> tab and the app will suggest who each card is.</p>`}
+  ${Object.keys(S.sug || {}).length ? "" : `<p class="hint">Tip: fill in the lineups on the <b>Lineups</b> tab and press <b>Save and name players</b>: the app names the cards for you.</p>`}
   <p class="hint">Each card is one person the tracker followed, biggest first. Pick who it is — or <b>Not a player</b> for referees, staff and fans. Tick several cards and press <b>Same player</b> to tag them together.</p>
   <div class="row"><select id="fteam"><option value="all">Both teams</option><option value="A">${esc(tn("A"))}</option><option value="B">${esc(tn("B"))}</option><option value="other">Other</option></select>
     <select id="fshow"><option value="untagged">Not tagged yet</option><option value="tagged">Tagged</option><option value="all">All</option></select>
@@ -596,6 +740,7 @@ function renderPlayers() {
       <div class="pics">${k.crops.map(n => `<img data-src="${esc("crops/" + n)}" alt="">`).join("") || '<span class="mute small">no photo</span>'}</div>
       <div class="who"><span class="chip" style="background:${esc(tc(k.team))}"></span>${pk ? esc(label(pk)) : S.gone[k.c] ? "Not a player" : "Untagged"}</div>
       <div class="mute small">${esc(tn(k.team))} · seen ${(k.seen / 60).toFixed(1)} min · ${k.nev} on-ball actions</div>
+      ${pk && S.auto?.[k.c]?.pk === pk ? `<div class="small" style="color:var(--warn)">Named from the lineup: ${esc(S.auto[k.c].why)}</div>` : ""}
       ${!pk && !S.gone[k.c] && S.sug?.[k.c] && S.players[S.sug[k.c].pk] ? `<div class="row" style="margin:8px 0 0"><span class="small">Suggested: <b>${esc(label(S.sug[k.c].pk))}</b>${S.players[S.sug[k.c].pk].pos ? " (" + esc(S.players[S.sug[k.c].pk].pos) + ")" : ""} <span class="mute">· ${esc(S.sug[k.c].why)}</span></span><button class="btn small go acc">Accept</button></div>` : ""}
       <div class="row" style="margin:8px 0 0"><select class="as" style="flex:1">${opts(k.team)}</select><button class="btn gone">${S.gone[k.c] ? "Undo" : "Not a player"}</button></div></div>`; }).join("")}</div>`;
   fillMedia();
@@ -606,15 +751,15 @@ function renderPlayers() {
     if (sel.size < 2) return toast("Tick two or more cards first");
     const cs = [...sel]; const team = $(`.card[data-c="${cs[0]}"]`)?.dataset.team || "A";
     const pk = cs.map(c => S.chainPlayer[c]).find(Boolean) || await newPlayer(team); if (!pk) return;
-    cs.forEach(c => { S.chainPlayer[c] = pk; delete S.gone[c]; }); sel.clear(); save(); render();
+    cs.forEach(c => { S.chainPlayer[c] = pk; delete S.gone[c]; if (S.auto) delete S.auto[c]; }); sel.clear(); save(); render();
   };
   $("#app").querySelectorAll(".card").forEach(el => { const c = el.dataset.c;
     el.querySelector(".tick").onchange = e => { e.target.checked ? sel.add(c) : sel.delete(c); el.classList.toggle("sel", e.target.checked); $("#merge").textContent = `Same player (${sel.size})`; };
     el.querySelector(".as").onchange = async e => { let v = e.target.value; if (!v) return;
       if (v === "__new") v = await newPlayer(el.dataset.team); if (!v) { e.target.value = ""; return; }
-      S.chainPlayer[c] = v; delete S.gone[c]; save(); render(); };
+      S.chainPlayer[c] = v; delete S.gone[c]; if (S.auto) delete S.auto[c]; save(); render(); };
     const acc = el.querySelector(".acc"); if (acc) acc.onclick = () => { S.chainPlayer[c] = S.sug[c].pk; delete S.gone[c]; save(); render(); };
-    el.querySelector(".gone").onclick = () => { S.gone[c] ? delete S.gone[c] : (S.gone[c] = 1, delete S.chainPlayer[c]); save(); render(); };
+    el.querySelector(".gone").onclick = () => { S.gone[c] ? delete S.gone[c] : (S.gone[c] = 1, delete S.chainPlayer[c]); if (S.auto) delete S.auto[c]; save(); render(); };
   });
 }
 
@@ -859,7 +1004,8 @@ async function mapData() {
     let x = +c[iX], y = +c[iY]; if (!(x >= -2 && x <= PL + 2 && y >= -2 && y <= PW + 2)) continue;
     const h = half(t); if (!right(tm, h)) { x = PL - x; y = PW - y; }  // every map: the team attacks left -> right
     const gi = Math.min(GY - 1, Math.max(0, Math.floor(y / PW * GY))) * GX + Math.min(GX - 1, Math.max(0, Math.floor(x / PL * GX)));
-    const id = c[iK]; const r = tracks[id] ||= { team: tm, g: new Float32Array(GX * GY), sx: 0, sy: 0, n: 0, hn: [0, 0, 0], kx: 0, ky: 0, kn: 0 };
+    const id = c[iK]; const r = tracks[id] ||= { team: tm, g: new Float32Array(GX * GY), sx: 0, sy: 0, n: 0, hn: [0, 0, 0], kx: 0, ky: 0, kn: 0, t0: Infinity, t1: -Infinity };
+    if (t < r.t0) { r.t0 = t; r.fx = x; r.fy = y; } if (t > r.t1) { r.t1 = t; r.lx = x; r.ly = y; }
     r.g[gi]++; r.sx += x; r.sy += y; r.n++; r.hn[h]++;
     if (H.k1 != null && t >= H.k1 && t <= H.k1 + 30) { r.kx += x; r.ky += y; r.kn++; }  // the first 30 s after kick-off: starting shape
     team[tm][h][gi]++;
