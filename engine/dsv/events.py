@@ -7,6 +7,7 @@ What happens between two spells is the event:
     other team, ball barely moved  -> tackle / duel won by the new holder, with a guess at the kind
                                       (duel_kind: tackle, ground duel, aerial duel; see _duel_kind)
     ball heads fast into the goal mouth -> shot (goal if a centre restart follows)
+    pass to a team-mate who was beyond the second-last opponent at the moment of the pass -> offside (see _offsides)
 Each event carries a confidence (how much of the ball path was really seen) so the review tool
 can show only the doubtful ones.
 
@@ -155,6 +156,53 @@ def _features(cid, a, b, half, right, conf, t, bx, by, life):
                 shot_rule=0, rule="",
                 # raw positions (not features): used if the judge adds an event the rules missed
                 rx0=fl(a["x1"]), ry0=fl(a["y1"]), rx1=fl(b["x0"]), ry1=fl(b["y0"]))
+
+
+OFF_MARGIN = 1.0    # m: the receiver must be this far beyond the line (tracking and pitch-mapping error is about a metre)
+MIN_DEF = 6         # opponents that must be visible at the moment of the pass to judge the line at all
+
+
+def _offsides(e, ps, pos, H, log=print):
+    """Offside: a pass (not a throw-in or corner) to a team-mate who, at the moment the ball left the passer's foot, was in
+    the opponents' half, ahead of the ball and more than OFF_MARGIN beyond the second-last opponent.
+    From one broadcast camera this is a rough guess: the whole back line is often not in shot, the goalkeeper is usually
+    off-screen (then the last visible outfield player stands in for the second-last), positions are mapped from the image
+    with about a metre of error, and the pass moment is only known to a frame or two. Each one keeps how far beyond the
+    line the receiver was (offside_m) and a confidence from that margin."""
+    out = []
+    if pos is None or not len(e):
+        return out
+    frames = np.unique(pos.frame.values)
+    by_frame = {f: d for f, d in pos.groupby("frame")}
+    pt, pf = ps.time_s.values, ps.frame.values
+    for r in e[e.type.eq("pass") & e.to_track.notna()].itertuples():
+        i = int(np.clip(np.searchsorted(pt, r.t), 0, len(pt) - 1))
+        k = int(np.clip(np.searchsorted(frames, pf[i]), 0, len(frames) - 1))
+        if abs(int(frames[k]) - int(pf[i])) > 15:
+            continue
+        d = by_frame[frames[k]]
+        right = _attack_right(r.team, r.half, H)
+        u = (lambda x: x) if right else (lambda x: L - x)
+        rec = d[d.track_id == int(r.to_track)]
+        opp = d[(d.team != r.team) & d.team.isin(["A", "B"]) & d.role.isin(["player", "goalkeeper"])]
+        if not len(rec) or len(opp) < MIN_DEF:
+            continue
+        ur = u(float(rec.x_m.iloc[0]))
+        uo = np.sort(u(opp.x_m.values.astype(float)))[::-1]
+        has_gk = bool((opp.role == "goalkeeper").any())
+        line = uo[1] if has_gk else uo[0]   # keeper not in shot: assume he is behind everyone, so the last visible
+        ub = u(float(r.x0)) if np.isfinite(r.x0) else ur  # outfield player is the second-last opponent
+        beyond = ur - max(line, ub, L / 2)
+        if beyond <= OFF_MARGIN:
+            continue
+        conf = round(min(0.8, 0.35 + 0.08 * (beyond - OFF_MARGIN) + (0.1 if has_gk else 0)), 2)
+        out.append(dict(t=r.t, half=r.half, type="offside", team=r.team, track=int(r.to_track), to_track=r.track,
+                        x0=float(rec.x_m.iloc[0]), y0=float(rec.y_m.iloc[0]), x1=np.nan, y1=np.nan, outcome="",
+                        progressive=False, into_box=False, dist_to_goal=None, conf=conf, cid=-1,
+                        offside_m=round(float(beyond), 1), keeper_seen=has_gk))
+    if out:
+        log(f"offside: {len(out)} possible (rough: one camera rarely shows the whole back line)")
+    return out
 
 
 def detect(res, log=print):
@@ -337,6 +385,12 @@ def detect(res, log=print):
                                                  x1=L if right else 0.0, y1=W / 2, outcome="goal", progressive=False,
                                                  into_box=False, dist_to_goal=round(_goal_dist(a.x1, a.y1, right), 1),
                                                  conf=0.5, cid=-1)])]).sort_values("t").reset_index(drop=True)
+    # offside: needs every player's position at the moment of each pass
+    if (res / "positions.csv").exists():
+        P = pd.read_csv(res / "positions.csv", usecols=["frame", "track_id", "team", "role", "x_m", "y_m"])
+        off = _offsides(e, ps, P, H, log=log)
+        if off:
+            e = pd.concat([e, pd.DataFrame(off)]).sort_values("t").reset_index(drop=True)
     # shot assists / assists: the completed pass that led straight to a shot by the receiver
     e["key_pass"] = False
     e["assist"] = False
@@ -367,6 +421,7 @@ def detect(res, log=print):
         aerial_duels_won=g.apply(lambda d: ((d.type == "tackle/duel won") & (d.duel_kind == "aerial duel")).sum()),
         ground_duels_won=g.apply(lambda d: ((d.type == "tackle/duel won") & (d.duel_kind == "ground duel")).sum()),
         interceptions=g.apply(lambda d: (d.type == "interception").sum()),
+        offsides=g.apply(lambda d: (d.type == "offside").sum()),
         saves_blocks=g.apply(lambda d: (d.type == "save/block").sum()),
     ))
     pe.index.name = "track_id"

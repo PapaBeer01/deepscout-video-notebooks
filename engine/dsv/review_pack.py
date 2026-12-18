@@ -142,7 +142,7 @@ def build(res, video, max_clips=150, log=print, lineup=None, video_start=None):
     clips, wins = {}, {}
     if len(ev):
         ev = ev.reset_index().rename(columns={"index": "eid"})
-        pri = np.where(ev.type.eq("shot"), 0, np.where(ev.get("key_pass", False) | ev.type.isin(["tackle/duel won", "corner"]), 1, 2))
+        pri = np.where(ev.type.eq("shot"), 0, np.where(ev.get("key_pass", False) | ev.type.isin(["tackle/duel won", "corner", "offside"]), 1, 2))
         order = ev.assign(p=pri).sort_values(["p", "conf"])
         pick = order[(order.p < 2) | (order.conf < 0.6)].head(max_clips)
         VH = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))

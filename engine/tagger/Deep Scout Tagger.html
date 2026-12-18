@@ -284,6 +284,7 @@ async function start(src) {
     load(); readCloud(); readFile();
     $("#match").textContent = `${tn("A")} v ${tn("B")}`;
     $("#nav").hidden = false; render();
+    mapData().then(d => { if (!d.none && ["review", "watch", "stats", "players"].includes(tab)) render(); }).catch(() => {});
   } catch (e) { $("#loadmsg").textContent = e.message; }
 }
 async function liteManifest(src) {
@@ -624,6 +625,21 @@ function undoAuto() {  // remove the names the automatic run gave; names you pic
   for (const [c, a] of Object.entries(S.auto || {})) if (S.chainPlayer[c] === a.pk) { delete S.chainPlayer[c]; k++; }
   S.auto = {}; return k;
 }
+function awayTracks(D) {  // c -> metres from where that player usually plays (only far ones, 25 m+)
+  const C = chainTracks(), per = {}, out = {};
+  const avg = c => { let sx = 0, sy = 0, n = 0; for (const tr of C[c] || []) { const d = D.tracks?.[String(tr.id)]; if (d && d.n) { sx += d.sx; sy += d.sy; n += d.n; } } return n ? { x: sx / n, y: sy / n, n } : null; };
+  for (const [c, pk] of Object.entries(S.chainPlayer)) { const a = avg(c); if (a) (per[pk] ||= []).push([c, a]); }
+  for (const list of Object.values(per)) { if (list.length < 2) continue;
+    for (const [c, a] of list) { let sx = 0, sy = 0, n = 0; for (const [c2, b] of list) if (c2 !== c) { sx += b.x * b.n; sy += b.y * b.n; n += b.n; }
+      const d = Math.hypot(sx / n - a.x, sy / n - a.y); if (d >= 25) out[c] = Math.round(d); } }
+  return out;
+}
+function teamUnsure(D, c) {  // the tracker's own team for this track, and whether its kit colour stays that team's
+  const ts = chainTracks()[c] || [], team = ts[0]?.team; let own = 0, all = 0;
+  if (ts.some(tr => tr.team !== team)) return true;
+  for (const tr of ts) { const d = D.tracks?.[String(tr.id)]; if (d?.ta) { own += d.ta[team] || 0; all += d.ta.A + d.ta.B; } }
+  return all > 0 && own / all < 0.85;
+}
 async function autoAssign() {
   undoAuto();
   const out = { tracks: 0, kick: 0, follow: 0 };
@@ -632,7 +648,11 @@ async function autoAssign() {
     S.chainPlayer[c] = sg.pk; S.auto[c] = { pk: sg.pk, why: sg.why }; out.kick++; }
   S.sug = {};
   const D = await mapData().catch(() => ({ none: true }));
-  if (!D.none) out.follow = followLineup(D);
+  S.unsure = {};
+  if (!D.none) { for (const kc of mainChains()) if (teamUnsure(D, kc.c)) { S.unsure[kc.c] = 1;
+      if (S.auto[kc.c] && S.chainPlayer[kc.c] === S.auto[kc.c].pk) { delete S.chainPlayer[kc.c]; delete S.auto[kc.c]; out.kick--; } }
+    out.follow = followLineup(D); }
+  out.unsure = Object.keys(S.unsure).length;
   out.tracks = out.kick + out.follow; S.autoRun = out; save(); return out;
 }
 function followLineup(D) {
@@ -648,7 +668,7 @@ function followLineup(D) {
       if (!s || d.t0 < s.t) s = { t: d.t0, x: d.fx, y: d.fy }; if (!e || d.t1 > e.t) e = { t: d.t1, x: d.lx, y: d.ly }; }
     return n ? { x: sx / n, y: sy / n, n, iv, s, e } : null; };
   const clash = (a, b) => a.some(([s, e]) => b.some(([s2, e2]) => s < e2 - 0.5 && s2 < e - 0.5));
-  const reach = gap => 6 + 8 * Math.max(0, gap);  // metres a player can cover in that gap
+  const reach = gap => 3 + 7 * Math.max(0, gap);  // metres a player can cover in that gap
   let k = 0;
   for (const t of ["A", "B"]) {
     const l = S.lineup?.[t]; if (!l) continue;
@@ -663,7 +683,7 @@ function followLineup(D) {
     const free = [];
     for (const kc of mainChains().filter(kc => kc.team === t)) { const inf = info(kc.c); if (!inf) continue;
       const s = slotOf[S.chainPlayer[kc.c]];
-      if (s) add(s, inf); else if (!S.chainPlayer[kc.c] && !S.gone[kc.c] && kc.seen >= 2) free.push({ c: kc.c, ...inf }); }
+      if (s) add(s, inf); else if (!S.chainPlayer[kc.c] && !S.gone[kc.c] && !S.unsure?.[kc.c] && kc.seen >= 2) free.push({ c: kc.c, ...inf }); }
     free.sort((a, b) => a.s.t - b.s.t);  // in time order, so each spot grows forward through the match
     const fit = (s, f) => {  // how well track f carries on from (or leads into) what spot s already holds; lower is better
       // only the spot's last track before this one, and its first track after it, count
@@ -675,9 +695,12 @@ function followLineup(D) {
       return best; };
     for (const f of free) {
       const ok = slots.filter(s => !clash(s.iv, f.iv));
-      let hit = ok.map(s => ({ s, d: fit(s, f) })).filter(o => o.d < Infinity).sort((a, b) => a.d - b.d)[0], why = "followed on from the %s's last track";
-      if (!hit) { hit = ok.map(s => { const [cx, cy] = s.n ? [s.sx / s.n, s.sy / s.n] : [xy[s.i][0] * PL, xy[s.i][1] * PW]; return { s, d: Math.hypot(cx - f.x, cy - f.y) }; })
-        .filter(o => o.d <= 20).sort((a, b) => a.d - b.d)[0]; why = "played in the %s area"; }
+      // only a clear-cut join: the best spot must be well ahead of the next best, or the track stays unnamed for you
+      const fits = ok.map(s => ({ s, d: fit(s, f) })).filter(o => o.d < Infinity).sort((a, b) => a.d - b.d);
+      let hit = fits[0] && (!fits[1] || fits[1].d >= fits[0].d * 1.6 + 0.05) ? fits[0] : null, why = "followed on from the %s's last track";
+      if (!hit && !fits.length && f.e.t - f.s.t >= 20) { const ar = ok.map(s => { const [cx, cy] = s.n ? [s.sx / s.n, s.sy / s.n] : [xy[s.i][0] * PL, xy[s.i][1] * PW]; return { s, d: Math.hypot(cx - f.x, cy - f.y) }; })
+        .sort((a, b) => a.d - b.d);
+        if (ar[0] && ar[0].d <= 12 && (!ar[1] || ar[1].d >= ar[0].d * 1.5)) hit = ar[0]; why = "played in the %s area"; }
       if (!hit) continue;
       const mid = (f.s.t + f.e.t) / 2, pk = who(hit.s, mid); if (!pk || !S.players[pk]) continue;
       S.chainPlayer[f.c] = pk; S.auto[f.c] = { pk, why: why.replace("%s", hit.s.pos) }; add(hit.s, f); k++;
@@ -693,11 +716,15 @@ function showAuto() {
   for (const [c, a] of mine) { const p = per[a.pk] ||= { n: 0, s: 0 }; p.n++; p.s += (C[c] || []).reduce((x, tr) => x + tr.seen, 0); }
   const left = t => mainChains().filter(kc => kc.team === t && kc.seen >= 2 && !S.chainPlayer[kc.c] && !S.gone[kc.c]).length;
   box.innerHTML = `<h3 style="margin:22px 0 4px">Players named from your lineup</h3>
-    <p class="hint">${mine.length} tracks named: ${r.kick} from kick-off spots, ${r.follow} by following each player through the match. Check the Players tab and change any card that's wrong.</p>
+    <p class="hint">${mine.length} tracks named: ${r.kick} from kick-off spots, ${r.follow} by following each player through the match. Tracks where it wasn't clear-cut are left for you.${r.unsure ? ` ${r.unsure} tracks switch kit colour between the teams (the tracker jumped from one player to another), so they're never named: the Players tab lists them under <b>Team unsure</b>.` : ""} If names look mixed up: press <b>Undo automatic names</b>, name a few cards yourself on the Players tab, then press <b>Save and name players</b> again. It builds on your names.</p>
     <div class="teams">${["A", "B"].map(t => `<div class="kit"><div class="row" style="margin:0 0 8px"><span class="chip" style="background:${esc(tc(t))}"></span><b>${esc(tn(t))}</b></div>
       ${Object.entries(per).filter(([pk]) => S.players[pk]?.team === t).sort((a, b) => (+S.players[a[0]].number || 99) - (+S.players[b[0]].number || 99))
-        .map(([pk, p]) => `<div class="small" style="margin:0 0 4px">${esc(label(pk))} <span class="mute">· ${p.n} track${p.n > 1 ? "s" : ""}, ${(p.s / 60).toFixed(1)} min</span></div>`).join("") || '<p class="mute small">None yet</p>'}
-      <p class="mute small" style="margin-top:8px">${left(t)} tracks still unnamed (too short, or nobody free in that area at that time)</p></div>`).join("")}</div>`;
+        .map(([pk, p]) => `<div class="row" style="margin:0 0 4px;flex-wrap:nowrap"><span class="small" style="flex:1">${esc(label(pk))} <span class="mute">· ${p.n} track${p.n > 1 ? "s" : ""}, ${(p.s / 60).toFixed(1)} min</span></span><button class="btn small" data-see="${pk}">See</button><button class="btn small" data-clr="${pk}">Clear</button></div>`).join("") || '<p class="mute small">None yet</p>'}
+      <p class="mute small" style="margin-top:8px">${left(t)} tracks still unnamed (too short, or not clear-cut)</p></div>`).join("")}</div>`;
+  box.querySelectorAll("[data-clr]").forEach(b => b.onclick = () => { const pk = b.dataset.clr; let n = 0;
+    for (const [c, a] of Object.entries(S.auto || {})) if (a.pk === pk && S.chainPlayer[c] === pk) { delete S.chainPlayer[c]; delete S.auto[c]; n++; }
+    save(); renderLineup(); toast(`${n} automatic names removed from ${label(pk)}`); });
+  box.querySelectorAll("[data-see]").forEach(b => b.onclick = () => { F.pk = b.dataset.see; F.show = "all"; F.team = "all"; tab = "players"; render(); });
 }
 function showSugs(count) {
   const box = $("#lusugs"); if (!box) return;
@@ -719,11 +746,12 @@ function showSugs(count) {
 /* ---------- players ---------- */
 function renderPlayers() {
   if (M.lite) { $("#app").innerHTML = '<p class="hint">No player photos in this older results file. Run the match again with the re-imported notebook.</p>'; return; }
-  const C = chainTracks();
+  const C = chainTracks(), AW = MP?.tracks ? awayTracks(MP) : {};
   const cards = Object.entries(C).map(([c, ts]) => ({ c, ts, team: ts[0].team, seen: ts.reduce((a, t) => a + t.seen, 0),
       nev: M.events.filter(e => ts.some(t => t.id === e.track)).length, crops: (M.chains.find(x => String(x.id) === c) || {}).crops || [] }))
     .filter(k => F.team === "all" || k.team === F.team)
-    .filter(k => F.show === "all" || (F.show === "untagged" ? !(S.chainPlayer[k.c] || S.gone[k.c]) : !!S.chainPlayer[k.c]))
+    .filter(k => F.show === "all" || (F.show === "unsure" ? !!S.unsure?.[k.c] : F.show === "untagged" ? !(S.chainPlayer[k.c] || S.gone[k.c]) : !!S.chainPlayer[k.c]))
+    .filter(k => !F.pk || S.chainPlayer[k.c] === F.pk)
     .sort((a, b) => b.seen - a.seen);
   const opts = team => `<option value="">Who is this?</option><option value="__new">+ New player</option>` +
     Object.entries(S.players).filter(([, p]) => p.team === team).sort((a, b) => (+a[1].number || 99) - (+b[1].number || 99))
@@ -732,8 +760,9 @@ function renderPlayers() {
   ${Object.keys(S.sug || {}).length ? "" : `<p class="hint">Tip: fill in the lineups on the <b>Lineups</b> tab and press <b>Save and name players</b>: the app names the cards for you.</p>`}
   <p class="hint">Each card is one person the tracker followed, biggest first. Pick who it is — or <b>Not a player</b> for referees, staff and fans. Tick several cards and press <b>Same player</b> to tag them together.</p>
   <div class="row"><select id="fteam"><option value="all">Both teams</option><option value="A">${esc(tn("A"))}</option><option value="B">${esc(tn("B"))}</option><option value="other">Other</option></select>
-    <select id="fshow"><option value="untagged">Not tagged yet</option><option value="tagged">Tagged</option><option value="all">All</option></select>
-    <button class="btn" id="merge">Same player (${sel.size})</button><span class="mute small">${cards.length} shown</span></div>
+    <select id="fshow"><option value="untagged">Not tagged yet</option><option value="tagged">Tagged</option><option value="unsure">Team unsure</option><option value="all">All</option></select>
+    <select id="fpk" aria-label="Only tracks named as"><option value="">Any name</option>${["A", "B"].map(t => `<optgroup label="${esc(tn(t))}">${Object.entries(S.players).filter(([, p]) => p.team === t).sort((a, b) => (+a[1].number || 99) - (+b[1].number || 99)).map(([k]) => `<option value="${k}" ${F.pk === k ? "selected" : ""}>${esc(label(k))}</option>`).join("")}</optgroup>`).join("")}</select>
+    <button class="btn" id="merge">Same player (${sel.size})</button><button class="btn" id="clrsel">Clear names (${sel.size})</button><span class="mute small">${cards.length} shown</span></div>
   <div class="grid">${cards.slice(0, 240).map(k => { const pk = S.chainPlayer[k.c];
     return `<div class="card ${pk ? "done" : ""} ${S.gone[k.c] ? "gone" : ""} ${sel.has(k.c) ? "sel" : ""}" data-c="${k.c}" data-team="${esc(k.team)}">
       <input type="checkbox" class="tick" aria-label="Select" ${sel.has(k.c) ? "checked" : ""}>
@@ -741,20 +770,27 @@ function renderPlayers() {
       <div class="who"><span class="chip" style="background:${esc(tc(k.team))}"></span>${pk ? esc(label(pk)) : S.gone[k.c] ? "Not a player" : "Untagged"}</div>
       <div class="mute small">${esc(tn(k.team))} · seen ${(k.seen / 60).toFixed(1)} min · ${k.nev} on-ball actions</div>
       ${pk && S.auto?.[k.c]?.pk === pk ? `<div class="small" style="color:var(--warn)">Named from the lineup: ${esc(S.auto[k.c].why)}</div>` : ""}
+      ${pk && AW[k.c] ? `<div class="small" style="color:var(--warn)">Played ${AW[k.c]} m from where ${esc(label(pk))} usually plays: check it's him.</div>` : ""}
+      ${S.unsure?.[k.c] ? `<div class="small" style="color:var(--bad,#e86a5f)">Kit colour switches between the teams: the tracker may have jumped to another player. Check the photos.</div>` : ""}
+      ${pk && S.players[pk] && S.players[pk].team !== k.team ? `<div class="small" style="color:var(--bad,#e86a5f)">Named as a ${esc(tn(S.players[pk].team))} player, but this track is ${esc(tn(k.team))}. Its actions don't count for him.</div>` : ""}
       ${!pk && !S.gone[k.c] && S.sug?.[k.c] && S.players[S.sug[k.c].pk] ? `<div class="row" style="margin:8px 0 0"><span class="small">Suggested: <b>${esc(label(S.sug[k.c].pk))}</b>${S.players[S.sug[k.c].pk].pos ? " (" + esc(S.players[S.sug[k.c].pk].pos) + ")" : ""} <span class="mute">· ${esc(S.sug[k.c].why)}</span></span><button class="btn small go acc">Accept</button></div>` : ""}
       <div class="row" style="margin:8px 0 0"><select class="as" style="flex:1">${opts(k.team)}</select><button class="btn gone">${S.gone[k.c] ? "Undo" : "Not a player"}</button></div></div>`; }).join("")}</div>`;
   fillMedia();
   $("#fteam").value = F.team; $("#fshow").value = F.show;
   $("#fteam").onchange = e => { F.team = e.target.value; render(); };
   $("#fshow").onchange = e => { F.show = e.target.value; render(); };
+  $("#fpk").onchange = e => { F.pk = e.target.value || ""; if (F.pk) F.show = "all"; render(); };
+  $("#clrsel").onclick = () => { if (!sel.size) return toast("Tick the cards to clear first");
+    const n = sel.size; sel.forEach(c => { delete S.chainPlayer[c]; if (S.auto) delete S.auto[c]; }); sel.clear(); save(); render(); toast(`${n} names cleared`); };
   $("#merge").onclick = async () => {
     if (sel.size < 2) return toast("Tick two or more cards first");
-    const cs = [...sel]; const team = $(`.card[data-c="${cs[0]}"]`)?.dataset.team || "A";
+    const cs = [...sel]; const ct = chainTracks(), team = ct[cs[0]]?.[0]?.team || "A";
+    if (cs.some(c => ct[c]?.[0]?.team !== team)) return toast("Those cards are from different teams: one player can't be both");
     const pk = cs.map(c => S.chainPlayer[c]).find(Boolean) || await newPlayer(team); if (!pk) return;
     cs.forEach(c => { S.chainPlayer[c] = pk; delete S.gone[c]; if (S.auto) delete S.auto[c]; }); sel.clear(); save(); render();
   };
   $("#app").querySelectorAll(".card").forEach(el => { const c = el.dataset.c;
-    el.querySelector(".tick").onchange = e => { e.target.checked ? sel.add(c) : sel.delete(c); el.classList.toggle("sel", e.target.checked); $("#merge").textContent = `Same player (${sel.size})`; };
+    el.querySelector(".tick").onchange = e => { e.target.checked ? sel.add(c) : sel.delete(c); el.classList.toggle("sel", e.target.checked); $("#merge").textContent = `Same player (${sel.size})`; $("#clrsel").textContent = `Clear names (${sel.size})`; };
     el.querySelector(".as").onchange = async e => { let v = e.target.value; if (!v) return;
       if (v === "__new") v = await newPlayer(el.dataset.team); if (!v) { e.target.value = ""; return; }
       S.chainPlayer[c] = v; delete S.gone[c]; if (S.auto) delete S.auto[c]; save(); render(); };
@@ -771,10 +807,33 @@ const kindOf = (e, f) => (f && f.kind) || e.duel_kind || "";
 const WONBALL = ["tackle/duel won", "interception", "recovery"];
 const wonBall = e => WONBALL.includes(e.type) && e.to_track != null;  // the program's event: track won the ball off to_track
 const flipped = (e, f) => !!(f.team && f.team !== e.team);
-function whoWon(e, f) { f = f || {}; return f.player || (flipped(e, f) ? (wonBall(e) ? playerOfTrack(e.to_track) : null) : playerOfTrack(e.track)); }
-function whoLost(e, f) { f = f || {}; if (!wonBall(e) && !f.loser) return null; return f.loser || (flipped(e, f) ? playerOfTrack(e.track) : playerOfTrack(e.to_track)); }
-function wonName(e, f) { f = f || {}; const pk = whoWon(e, f); if (pk) return label(pk); return flipped(e, f) ? (wonBall(e) ? trackName(e.to_track) : tn(f.team)) : trackName(e.track); }
-function lostName(e, f) { f = f || {}; const pk = whoLost(e, f); if (pk) return label(pk); return wonBall(e) ? (flipped(e, f) ? trackName(e.track) : trackName(e.to_track)) : ""; }
+function idAt(id, t) {  // the track whose name applies to track id at time t, after swaps you marked (latest first)
+  if (id == null) return id; id = String(id);
+  for (const s of [...(S.swaps || [])].sort((a, b) => b.t - a.t)) if (t >= s.t) { if (id === String(s.a)) id = String(s.b); else if (id === String(s.b)) id = String(s.a); }
+  return id;
+}
+const playerAt = (id, t) => id == null ? null : playerOfTrack(isNaN(+idAt(id, t)) ? idAt(id, t) : +idAt(id, t));
+function crossAt(id, t) {  // a crossing with a team-mate earlier in this track, not yet checked by you: from there on, who is who is unsure
+  const X = MP?.cross; if (!X || id == null) return null; id = String(id);
+  return X.find(x => (x.a === id || x.b === id) && x.t0 - 1 <= t && !S.crossOk?.[x.key] && !(S.swaps || []).some(s => s.key === x.key)) || null;
+}
+const onTeam = (pk, t) => pk && S.players[pk] && S.players[pk].team === t ? pk : null;  // a name from the other team never counts
+const otherTeam = t => t === "A" ? "B" : "A";
+const actor = (e, f) => flipped(e, f) ? (wonBall(e) ? e.to_track : null) : e.track;
+function doubtOf(e, f) { f = f || {}; if (f.player || f.ok === true) return null; return crossAt(actor(e, f), f.t ?? e.t); }  // players crossed: not credited until checked
+function whoWon(e, f) { f = f || {}; if (f.player) return f.player; const t = f.team || e.team, tm = f.t ?? e.t;
+  if (doubtOf(e, f)) return null;
+  return onTeam(playerAt(actor(e, f), tm), t); }
+function whoLost(e, f) { f = f || {}; if (!wonBall(e) && !f.loser) return null; if (f.loser) return f.loser; const t = otherTeam(f.team || e.team), tm = f.t ?? e.t;
+  const id = flipped(e, f) ? e.track : e.to_track; if (f.ok !== true && crossAt(id, tm)) return null;
+  return onTeam(playerAt(id, tm), t); }
+const unnamed = (id, t, tm) => { const pk = tm == null ? playerOfTrack(id) : playerAt(id, tm), cx = tm == null ? null : crossAt(id, tm);
+  if (pk && cx && S.players[pk]?.team === t) return `${label(pk)}? (crossed with a team-mate here: check)`;
+  return pk && S.players[pk]?.team !== t ? `${tn(t)} player (the track is named ${label(pk)}, of the other team: check it)` : pk ? label(pk) : trackName(id); };
+function wonName(e, f) { f = f || {}; const pk = whoWon(e, f); if (pk) return label(pk); const t = f.team || e.team, tm = f.t ?? e.t;
+  return flipped(e, f) ? (wonBall(e) ? unnamed(e.to_track, t, tm) : tn(t)) : unnamed(e.track, t, tm); }
+function lostName(e, f) { f = f || {}; const pk = whoLost(e, f); if (pk) return label(pk); const t = otherTeam(f.team || e.team), tm = f.t ?? e.t;
+  return wonBall(e) ? (flipped(e, f) ? unnamed(e.track, t, tm) : unnamed(e.to_track, t, tm)) : ""; }
 const bothTeamsOpts = (cur, none) => `<option value="">${esc(none)}</option>` + ["A", "B"].map(t => `<optgroup label="${esc(tn(t))}">${Object.entries(S.players).filter(([, p]) => p.team === t)
   .sort((a, b) => (+a[1].number || 99) - (+b[1].number || 99)).map(([k]) => `<option value="${k}" ${cur === k ? "selected" : ""}>${esc(label(k))}</option>`).join("")}</optgroup>`).join("");
 function setWinner(e, fx, pk) { fx.player = pk || undefined; if (pk && S.players[pk]) fx.team = S.players[pk].team === e.team ? undefined : S.players[pk].team; }
@@ -783,10 +842,33 @@ function swapDuel(e, fx) {  // the other side won it: winner and loser trade pla
   fx.team = other === e.team ? undefined : other; fx.player = l || undefined; fx.loser = w || undefined;
   if (!fx.player) delete fx.player; if (!fx.loser) delete fx.loser;
 }
-const TYPES = ["pass", "shot", "tackle/duel won", "interception", "recovery", "progressive carry", "save/block", "throw-in", "corner", "clearance", "foul", "dribble"];
+const TYPES = ["pass", "shot", "tackle/duel won", "interception", "recovery", "progressive carry", "save/block", "throw-in", "corner", "clearance", "foul", "dribble", "offside"];
+function crossList() {  // crossings of two named team-mates with an action soon after, not yet checked
+  const X = MP?.cross || [];
+  return X.filter(x => !S.crossOk?.[x.key] && !(S.swaps || []).some(s => s.key === x.key))
+    .filter(x => playerAt(x.a, x.t0 - 0.5) && playerAt(x.b, x.t0 - 0.5))
+    .map(x => ({ x, n: M.events.filter(e => (String(e.track) === x.a || String(e.track) === x.b || String(e.to_track) === x.a || String(e.to_track) === x.b) && e.t >= x.t0 - 1).length }))
+    .filter(o => o.n).sort((p, q) => p.x.t - q.x.t);
+}
+function crossPanel() {
+  const L = crossList(); if (!L.length) return "";
+  return `<details class="kit" style="margin:0 0 14px" ${L.length ? "open" : ""}><summary style="cursor:pointer"><b>${L.length} moment${L.length > 1 ? "s" : ""} where two team-mates crossed</b> <span class="mute small">The tracker can swap two players of the same kit there. Their actions after it aren't credited until you check: watch it, then say whether the names are still right or swapped.</span></summary>
+    <div class="row" style="margin:8px 0 0"><button class="btn small" id="xall">Trust all of these</button><span class="mute small">credits everything as the tracker has it</span></div>
+    ${L.slice(0, 40).map(({ x, n }) => { const pa = playerAt(x.a, x.t0 - 0.5), pb = playerAt(x.b, x.t0 - 0.5);
+      return `<div class="row" style="margin:8px 0 0" data-x="${esc(x.key)}"><span class="small" style="flex:1"><b>${mmss(x.t)}</b> ${esc(label(pa))} and ${esc(label(pb))} crossed <span class="mute">· ${n} action${n > 1 ? "s" : ""} after it</span></span>
+        <button class="btn small xw">Watch</button><button class="btn small go xok">Names still right</button><button class="btn small xsw">Swapped after this</button></div>`; }).join("")}
+    ${L.length > 40 ? `<p class="mute small">${L.length - 40} more after these.</p>` : ""}</details>`;
+}
+function wireCross(root) {
+  const xa = root.querySelector("#xall"); if (xa) xa.onclick = () => { for (const { x } of crossList()) (S.crossOk ||= {})[x.key] = 1; save(); render(); toast("All crossings trusted"); };
+  root.querySelectorAll("[data-x]").forEach(el => { const x = (MP?.cross || []).find(c => c.key === el.dataset.x); if (!x) return;
+    el.querySelector(".xok").onclick = () => { (S.crossOk ||= {})[x.key] = 1; save(); render(); };
+    el.querySelector(".xsw").onclick = () => { (S.swaps ||= []).push({ a: x.a, b: x.b, t: x.t1, key: x.key }); save(); render(); toast("Names swapped from " + mmss(x.t1)); };
+    el.querySelector(".xw").onclick = () => { tab = "watch"; WSEL = null; render(); setTimeout(() => seek(x.t0 + 1), 50); }; });
+}
 function clipWho(e, f, type) {
   if (wonBall(e) || WONBALL.includes(type)) { const l = lostName(e, f); return wonName(e, f) + (l ? " won it from " + l : ""); }
-  return wonName(e, f) + (e.to_track != null && type === "pass" ? " → " + trackName(e.to_track) : "");
+  return wonName(e, f) + (e.to_track != null && type === "pass" ? " → " + unnamed(e.to_track, f.team || e.team, f.t ?? e.t) : "");
 }
 function renderReview() {
   if (M.lite) { $("#app").innerHTML = '<p class="hint">No clips in this older results file. Run the match again with the re-imported notebook.</p>'; return; }
@@ -795,6 +877,7 @@ function renderReview() {
   else if (F.ev === "todo") evs = evs.filter(e => !S.evFix[e.eid]);
   const playersOf = team => Object.entries(S.players).filter(([, p]) => p.team === team);
   $("#app").innerHTML = `
+  ${crossPanel()}
   <p class="hint">Mark each clip: correct, not an event, or fix its type or player. Goals first. Only these need you. For a duel, tackle or interception, <b>Won by</b> and <b>Lost by</b> set the two players (either team), and <b>⇄ Other side won it</b> swaps them when the program got the winner the wrong way round.</p>
   <div class="row"><select id="fev"><option value="todo">Not checked yet</option><option value="goals">Goals</option><option value="all">All clips</option></select><span class="mute small">${evs.length} shown</span></div>
   ${evs.slice(0, 60).map(e => { const f = S.evFix[e.eid] || {}, type = f.type || e.type, duel = wonBall(e) || WONBALL.includes(type);
@@ -802,7 +885,7 @@ function renderReview() {
     return `<div class="ev ${f.ok === true ? "ok" : f.ok === false ? "bad" : ""}" data-e="${e.eid}">
       <video data-src="${esc("clips/" + e.clip)}" controls muted playsinline preload="metadata"></video>
       <div><div><span class="tag tm" style="background:${esc(tc(f.team || e.team))};color:#000">${esc(tn(f.team || e.team))}</span><span class="tag">${esc(type)}${kindOf(e, f) ? " · " + esc(kindOf(e, f)) : ""}</span><span class="tag">${mmss(e.t)}</span>
-        ${e.outcome ? `<span class="tag">${esc(e.outcome)}</span>` : ""}${e.type === "shot" && e.xg != null ? `<span class="tag">xG ${(+e.xg).toFixed(2)}</span>` : ""}</div>
+        ${e.outcome ? `<span class="tag">${esc(e.outcome)}</span>` : ""}${e.type === "shot" && e.xg != null ? `<span class="tag">xG ${(+e.xg).toFixed(2)}</span>` : ""}${e.type === "offside" && e.offside_m != null ? `<span class="tag">${(+e.offside_m).toFixed(1)} m beyond the line${e.keeper_seen === false ? ", keeper not in shot" : ""}</span>` : ""}</div>
         <div class="who" style="margin:4px 0">${esc(clipWho(e, f, type))}</div>
         <div class="mute small">Program's confidence ${Math.round((e.conf || 0) * 100)}% · clip runs ${clipWin(e)[0]} s before to ${clipWin(e)[1]} s after the tag</div>
         <div class="row" style="margin:12px 0 0"><button class="btn go ok">✓ ${isGoal ? "Goal confirmed" : "Correct"}</button><button class="btn no x">✗ ${isGoal ? "Not a goal" : "Not an event"}</button>
@@ -810,7 +893,7 @@ function renderReview() {
           <select class="pl" aria-label="${duel ? "Who won the ball" : isGoal ? "Scorer" : "Player"}">${bothTeamsOpts(f.player, (duel ? "Won by" : isGoal ? "Scorer" : "Player") + ": as detected")}</select>
           ${duel ? `<select class="ls" aria-label="Who lost the ball">${bothTeamsOpts(f.loser, "Lost by: as detected")}</select><button class="btn sw">⇄ Other side won it</button>
           ${type === "tackle/duel won" ? `<select class="kd" aria-label="Kind of duel"><option value="">Kind of duel?</option>${KINDS.map(k => `<option ${k === kindOf(e, f) ? "selected" : ""}>${k}</option>`).join("")}</select>` : ""}` : ""}</div></div></div>`; }).join("") || '<p class="mute">Nothing left here.</p>'}`;
-  fillMedia();
+  fillMedia(); wireCross($("#app"));
   $("#fev").value = F.ev; $("#fev").onchange = e => { F.ev = e.target.value; render(); };
   $("#app").querySelectorAll(".ev").forEach(el => { const id = el.dataset.e, fx = () => (S.evFix[id] ||= {});
     const goal = goals().some(g => String(g.eid) === id);
@@ -828,7 +911,7 @@ function renderReview() {
 }
 
 /* ---------- match video with events: every auto-tag can be corrected, removed or added here ---------- */
-const EVCOL = { shot: "#f0c24b", pass: "#5aa0ff", "tackle/duel won": "#e86a5f", interception: "#c07bff", recovery: "#a58be0", "progressive carry": "#35c27a" };
+const EVCOL = { shot: "#f0c24b", pass: "#5aa0ff", "tackle/duel won": "#e86a5f", interception: "#c07bff", recovery: "#a58be0", "progressive carry": "#35c27a", offside: "#ff9f1c" };
 let WSEL = null;  // eid of the event picked in the list
 function evView(e) {  // an auto event as it stands after your corrections
   const f = S.evFix[e.eid] || {}, team = f.team || e.team;
@@ -850,7 +933,7 @@ async function renderWatch() {
   const dur = Math.max(...M.events.map(e => e.t), 60);
   $("#app").innerHTML = `
   <p class="hint">The match with every event marked. Click an event to jump to it and <b>fix it</b>: change the type, team or player, mark it <b>not an event</b>, or pause anywhere and <b>add</b> one the program missed. ${VIDEO_NAME ? "" : "This results file has no video — open your own copy of the match below."}</p>
-  <div class="row"><select id="wt"><option value="all">Key events</option><option value="everything">All events</option><option value="changed">Changed or added by you</option>${["pass", "shot", "tackle/duel won", "interception", "recovery", "progressive carry", "throw-in", "corner", "clearance", "foul", "dribble"].map(t => `<option>${t}</option>`).join("")}</select>
+  <div class="row"><select id="wt"><option value="all">Key events</option><option value="everything">All events</option><option value="changed">Changed or added by you</option>${["pass", "shot", "tackle/duel won", "interception", "recovery", "progressive carry", "throw-in", "corner", "clearance", "foul", "dribble", "offside"].map(t => `<option>${t}</option>`).join("")}</select>
     <label class="btn">Open my match video<input type="file" id="ownvid" accept="video/*" hidden></label>
     <button class="btn" id="addev">+ Add an event here</button><button class="btn go" id="addgoal">⚽ Mark a goal here</button><span id="vmsg" class="mute small"></span></div>
   <div class="watch"><div><video id="vid" controls playsinline></video>
@@ -943,7 +1026,7 @@ const COLS = [["minutes", "Min"], ["distance_km", "Dist km"], ["top_speed_kmh", 
   ["forward", "Fwd"], ["sideways", "Side"], ["back", "Back"], ["long", "Long"], ["through_balls", "Through"], ["crosses", "Cross"],
   ["key_passes", "Key P"], ["assists", "Ast"], ["xa", "xA"], ["sca", "SCA"], ["gca", "GCA"], ["xt_added", "xT+"],
   ["progressive_carries", "Prog C"], ["carries_box", "C→box"], ["shots", "Shots"], ["goals", "Goals"], ["xg", "xG"],
-  ["tackles", "Tackles"], ["ground_duels", "Ground duels"], ["aerial_duels", "Aerial duels"], ["duels_lost", "Duels lost"], ["interceptions", "Int"], ["recoveries", "Recov"], ["pressures", "Press"], ["saves_blocks", "Saves/blk"]];
+  ["tackles", "Tackles"], ["ground_duels", "Ground duels"], ["aerial_duels", "Aerial duels"], ["duels_lost", "Duels lost"], ["interceptions", "Int"], ["recoveries", "Recov"], ["pressures", "Press"], ["saves_blocks", "Saves/blk"], ["offsides", "Offside"]];
 function eventsFixed() {
   return M.events.map(e => { const f = S.evFix[e.eid] || {}; if (f.ok === false) return null;
     const ne = Object.assign({}, e, { t: f.t ?? e.t, type: f.type || e.type, team: f.team || e.team, duel_kind: kindOf(e, f) || null, _player: whoWon(e, f), _loser: whoLost(e, f) });
@@ -966,7 +1049,7 @@ function computeStats() {
     if (e.key_pass) p.key_passes++; if (e.assist) p.assists++; p.xa += +e.xa || 0; if (e.sca) p.sca++; if (e.gca) p.gca++; p.xt_added += +e.xt_added || 0;
     if (ty === "progressive carry") { p.progressive_carries++; if (e.box_entry) p.carries_box++; }
     if (ty === "shot") { p.shots++; if (e.outcome === "goal") p.goals++; p.xg += +e.xg || 0; }
-    if (ty === "tackle/duel won") { const k = e.duel_kind || ""; if (k === "aerial duel") p.aerial_duels++; else if (k === "ground duel" || k.startsWith("contested")) p.ground_duels++; else p.tackles++; } if (ty === "interception") p.interceptions++; if (ty === "recovery") p.recoveries++; if (ty === "save/block") p.saves_blocks++; }
+    if (ty === "tackle/duel won") { const k = e.duel_kind || ""; if (k === "aerial duel") p.aerial_duels++; else if (k === "ground duel" || k.startsWith("contested")) p.ground_duels++; else p.tackles++; } if (ty === "interception") p.interceptions++; if (ty === "recovery") p.recoveries++; if (ty === "save/block") p.saves_blocks++; if (ty === "offside") p.offsides++; }
   for (const p of Object.values(P)) { p.minutes = +(S.minutes[p.key] || p.seen_s / 60).toFixed(1); p.distance_km = +(p.distance_m / 1000).toFixed(2);
     p.pass_pct = p.passes ? Math.round(p.passes_ok / p.passes * 100) : ""; p.xa = +p.xa.toFixed(2); p.xg = +p.xg.toFixed(2); p.xt_added = +p.xt_added.toFixed(3);
     p.hsr_sprint_m = Math.round(p.hsr_sprint_m); p.top_speed_kmh = +p.top_speed_kmh.toFixed(1); }
@@ -1027,6 +1110,14 @@ async function mapData() {
   const team = { A: [null, new Float32Array(GX * GY), new Float32Array(GX * GY)], B: [null, new Float32Array(GX * GY), new Float32Array(GX * GY)] };
   const teamPoss = { A: { in: new Float32Array(GX * GY), out: new Float32Array(GX * GY) }, B: { in: new Float32Array(GX * GY), out: new Float32Array(GX * GY) } };
   let lastHold = "";
+  const cross = [], open = {};  // pair -> crossing being built
+  let fr = [], curF = null, curT = 0;
+  const flushF = () => {
+    for (let a = 0; a < fr.length; a++) for (let b = a + 1; b < fr.length; b++) { const p = fr[a], q = fr[b];
+      if (p[1] !== q[1] || Math.abs(p[2] - q[2]) > 1.2 || Math.hypot(p[2] - q[2], p[3] - q[3]) > 1.2) continue;
+      const key = +p[0] < +q[0] ? p[0] + "|" + q[0] : q[0] + "|" + p[0], o = open[key];
+      if (o && curT - o.t1 <= 3) o.t1 = curT; else { const n = { a: key.split("|")[0], b: key.split("|")[1], team: p[1], t0: curT, t1: curT }; open[key] = n; cross.push(n); } }
+    fr = []; };
   for (let i = 1; i < L.length; i++) {
     const c = L[i].split(","); if (c.length < 6) continue;
     const tm = c[iTm]; if (tm !== "A" && tm !== "B") continue;
@@ -1035,7 +1126,10 @@ async function mapData() {
     let x = +c[iX], y = +c[iY]; if (!(x >= -2 && x <= PL + 2 && y >= -2 && y <= PW + 2)) continue;
     const h = half(t); if (!right(tm, h)) { x = PL - x; y = PW - y; }  // every map: the team attacks left -> right
     const gi = Math.min(GY - 1, Math.max(0, Math.floor(y / PW * GY))) * GX + Math.min(GX - 1, Math.max(0, Math.floor(x / PL * GX)));
-    const id = c[iK]; const r = tracks[id] ||= { team: tm, g: new Float32Array(GX * GY), sx: 0, sy: 0, n: 0, hn: [0, 0, 0], kx: 0, ky: 0, kn: 0, t0: Infinity, t1: -Infinity };
+    const id = c[iK]; const r = tracks[id] ||= { team: tm, g: new Float32Array(GX * GY), sx: 0, sy: 0, n: 0, hn: [0, 0, 0], kx: 0, ky: 0, kn: 0, t0: Infinity, t1: -Infinity, ta: { A: 0, B: 0 } };
+    r.ta[tm]++;
+    if (c[iF] !== curF) { flushF(); curF = c[iF]; curT = t; }
+    fr.push([id, tm, x, y]);
     if (t < r.t0) { r.t0 = t; r.fx = x; r.fy = y; } if (t > r.t1) { r.t1 = t; r.lx = x; r.ly = y; }
     r.g[gi]++; r.sx += x; r.sy += y; r.n++; r.hn[h]++;
     if (H.k1 != null && t >= H.k1 && t <= H.k1 + 30) { r.kx += x; r.ky += y; r.kn++; }  // the first 30 s after kick-off: starting shape
@@ -1043,7 +1137,10 @@ async function mapData() {
     const hd = hold[c[iF]] ?? lastHold; if (hold[c[iF]]) lastHold = hold[c[iF]];
     if (hd) teamPoss[tm][hd === tm ? "in" : "out"][gi]++;
   }
-  return MP = { H, tracks, team, teamPoss, right, half };
+  flushF();
+  for (const x of cross) { x.t = +((x.t0 + x.t1) / 2).toFixed(1); x.key = x.a + "|" + x.b + "@" + x.t;
+    const A = tracks[x.a], B = tracks[x.b]; x.both = !!(A && B && A.t1 > x.t1 + 1 && B.t1 > x.t1 + 1); }  // both carry on afterwards: a swap is possible
+  return MP = { H, tracks, team, teamPoss, right, half, cross: cross.filter(x => x.both) };
 }
 function pitchCanvas(cv) {
   const W = cv.width, Hh = cv.height, s = W / (PL + 6), ox = 3 * s, oy = 3 * s, ctx = cv.getContext("2d");
