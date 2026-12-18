@@ -356,7 +356,36 @@ def _poss_box(img, nA, nB, colours, dt):
     put(f"{100 * nB / tot:.0f}%", (bx + bw - 40, by + 13), 0.45, (0, 0, 0), 1)
 
 
-def render(video, S, R, colours, path, out, log=print, max_w=1280):
+class _H264Writer:
+    """Frames straight to ffmpeg's H.264 (sharp, plays everywhere). OpenCV's mp4v was blurry and
+    then had to be re-encoded, losing quality twice. Falls back to mp4v if ffmpeg is missing."""
+    def __init__(self, path, fps, size, crf=23):
+        import shutil, subprocess
+        self.p = None
+        if shutil.which("ffmpeg"):
+            w, h = size
+            self.p = subprocess.Popen(["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24",
+                                       "-s", f"{w}x{h}", "-r", f"{fps:.3f}", "-i", "-", "-c:v", "libx264", "-preset", "veryfast",
+                                       "-crf", str(crf), "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(path)],
+                                      stdin=subprocess.PIPE)
+        else:
+            self.vw = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, size)
+
+    def write(self, img):
+        if self.p:
+            self.p.stdin.write(np.ascontiguousarray(img).tobytes())
+        else:
+            self.vw.write(img)
+
+    def release(self):
+        if self.p:
+            self.p.stdin.close()
+            self.p.wait()
+        else:
+            self.vw.release()
+
+
+def render(video, S, R, colours, path, out, log=print, max_w=1920):
     """Check video with radar mini-map, possession bar and speed labels."""
     fps, bstep = S["fps"], S["bstep"]
     by_tid = defaultdict(list)
@@ -378,7 +407,8 @@ def render(video, S, R, colours, path, out, log=print, max_w=1280):
     cap.set(cv2.CAP_PROP_POS_FRAMES, f0)
     Wd, Hd = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     sc = min(1.0, max_w / Wd)
-    vw = cv2.VideoWriter(str(out / "check_video.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), fps / bstep, (int(Wd * sc), int(Hd * sc)))
+    sz = (int(Wd * sc) // 2 * 2, int(Hd * sc) // 2 * 2)  # H.264 needs even sizes
+    vw = _H264Writer(out / "check_video.mp4", fps / bstep, sz)
     nA = nB = 0
     f3 = {"A": 0, "B": 0}
     from collections import deque
@@ -445,8 +475,8 @@ def render(video, S, R, colours, path, out, log=print, max_w=1280):
         img[y0:y0 + rd.shape[0], x0:x0 + rd.shape[1]] = cv2.addWeighted(img[y0:y0 + rd.shape[0], x0:x0 + rd.shape[1]], 0.1, rd, 0.9, 0)
         # possession box: time on the ball per team and share
         _poss_box(img, nA, nB, colours, bstep / fps)
-        if sc < 1:
-            img = cv2.resize(img, (int(Wd * sc), int(Hd * sc)), interpolation=cv2.INTER_AREA)
+        if (img.shape[1], img.shape[0]) != sz:
+            img = cv2.resize(img, sz, interpolation=cv2.INTER_AREA)
         vw.write(img)
         fi += 1
     vw.release()

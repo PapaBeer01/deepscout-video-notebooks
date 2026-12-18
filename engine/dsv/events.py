@@ -276,7 +276,9 @@ def detect(res, log=print):
                            to_track=None, x0=a["x0"], y0=a["y0"], x1=a["x1"], y1=a["y1"], outcome="",
                            progressive=True, into_box=bool(_in_box(a["x1"], a["y1"], right)),
                            dist_to_goal=None, conf=round(_seen_frac(seen, a["i0"], a["i1"]), 2), cid=-1))
-    e = pd.DataFrame(ev).sort_values("t").reset_index(drop=True)
+    cols = ["t", "half", "type", "team", "track", "to_track", "x0", "y0", "x1", "y1", "outcome", "progressive",
+            "into_box", "dist_to_goal", "conf", "cid"]
+    e = pd.DataFrame(ev, columns=None if ev else cols).sort_values("t").reset_index(drop=True)  # no events: empty table
     e.loc[e.outcome == "goal", "outcome"] = "saved/blocked"
     gpath = res / "goals.csv"
     goals = pd.read_csv(gpath) if gpath.exists() and gpath.stat().st_size > 5 else pd.DataFrame()

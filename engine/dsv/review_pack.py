@@ -119,9 +119,12 @@ def build(res, video, max_clips=150, log=print):
         im = img[a:b_, l:r_]
         if im.size == 0:
             continue
-        im = cv2.resize(im, (96, int(96 * im.shape[0] / max(1, im.shape[1]))), interpolation=cv2.INTER_CUBIC)
+        # bigger photos (240 px tall), Lanczos + light sharpening: tactical-camera players are only ~40-60 px tall
+        th = 240
+        im = cv2.resize(im, (max(1, int(th * im.shape[1] / max(1, im.shape[0]))), th), interpolation=cv2.INTER_LANCZOS4)
+        im = cv2.addWeighted(im, 1.5, cv2.GaussianBlur(im, (0, 0), 2.0), -0.5, 0)
         name = f"c{c}_{k}.jpg"
-        cv2.imwrite(str(out / "crops" / name), im, [cv2.IMWRITE_JPEG_QUALITY, 85])
+        cv2.imwrite(str(out / "crops" / name), im, [cv2.IMWRITE_JPEG_QUALITY, 92])
         crops.setdefault(c, []).append(name)
 
     # clips: goals and shots first, then key actions, then the least certain events
@@ -131,10 +134,21 @@ def build(res, video, max_clips=150, log=print):
         pri = np.where(ev.type.eq("shot"), 0, np.where(ev.get("key_pass", False) | ev.type.isin(["tackle/duel won", "corner"]), 1, 2))
         order = ev.assign(p=pri).sort_values(["p", "conf"])
         pick = order[(order.p < 2) | (order.conf < 0.6)].head(max_clips)
+        VH = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        cw, ch = (min(VW, 1280), min(VH, 720)) if VW >= 1600 else (VW, VH)  # 1080p: a 1280x720 window = 1.5x zoom
         for r in pick.itertuples():
             name = f"e{r.eid}.mp4"
+            # centre the window on the player in the event, over the clip's 3.5 s (the camera pans)
+            b = tr[(tr.track_id == r.track) & tr.time_s.between(r.t - 1.5, r.t + 2.0)] if pd.notna(r.track) else tr.iloc[:0]
+            if len(b) and (cw, ch) != (VW, VH):
+                cx, cy = float(((b.x1 + b.x2) / 2).median() * sc), float(((b.y1 + b.y2) / 2).median() * sc)
+                x0 = int(min(max(0, cx - cw / 2), VW - cw)) // 2 * 2
+                y0 = int(min(max(0, cy - ch / 2), VH - ch)) // 2 * 2
+                vf = f"crop={cw}:{ch}:{x0}:{y0}"
+            else:
+                vf = "scale='min(1280,iw)':-2"
             cmd = ["ffmpeg", "-loglevel", "error", "-y", "-ss", f"{max(0, r.t - 1.5):.2f}", "-i", str(video), "-t", "3.5",
-                   "-vf", "scale=854:-2", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "30",
+                   "-vf", vf, "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
                    "-movflags", "+faststart", str(out / "clips" / name)]
             if subprocess.run(cmd).returncode == 0:
                 clips[int(r.eid)] = name
