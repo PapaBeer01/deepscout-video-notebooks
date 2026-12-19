@@ -1,0 +1,4 @@
+# Matches used to build, train or tune Deep Scout. A clip from one of these can't be scored as a test clip.
+# One match_id per line (the same id as in clips.csv). Add a match here as soon as it is used for tuning.
+brazil_france_2026-03-26   # tactical, first half: used to tune events, pitch seeds and the Tagger (Dec 2026)
+inter_lagos_sporting_lagos  # broadcast: used to tune teams, halves and goals (Dec 2026)

@@ -1,0 +1,4 @@
+# match videos and clips stay on your PC or Drive, never in this public repo
+*.mp4
+*.mov
+*.mkv
