@@ -43,11 +43,15 @@ def add(results, tags, name):
         cid = int(e.cid) if pd.notna(e.cid) else -1
         if cid < 0 or cid in lab:
             continue  # carries / added goals have no candidate; first verdict per candidate wins
+        if f.get("unsure") or f.get("ok") is None:
+            continue
         cls = "none" if f["ok"] is False else J.TYPE_CLASS.get(f.get("type") or e.type)
         if cls:
             lab[cid] = cls
-    for cid, ans in (S.get("missed") or {}).items():  # verdicts on "missed?" clips (later tagger versions)
-        lab.setdefault(int(cid), J.TYPE_CLASS.get(ans, "none"))
+    for cid, ans in (S.get("missed") or {}).items():  # your answers in "Did we miss these?"; "unsure" teaches nothing
+        cls = ans if ans in ("none", "pass", "duel", "shot") else J.TYPE_CLASS.get(ans)
+        if cls:
+            lab[int(cid)] = cls
     rows = cand[cand.cid.isin(lab)].copy()
     rows["label"] = rows.cid.map(lab)
     rows["match"] = name

@@ -95,8 +95,9 @@ class Health:
         self.check("Match length", f"{mins:.0f} min", True if mins < 40 else 40 <= mins <= 55 or 85 <= mins <= 110, mins >= 30, f"{mins:.0f} minutes of play found",
                    "check kick-off, half-time and the end in the tagger")
         if "status" in e:
-            v = float((e.status == "confirmed").sum() / max(1, e.status.notna().sum()))
-            self.check("Verified events", f"{v:.0%}", v >= .6, v >= .4, f"the verifier is sure of {v:.0%} of the events")
+            j = e[e.conf_players.notna()]  # only what the verifier judges: it never confirms shots, duels or carries
+            v = float((j.status == "confirmed").sum() / max(1, len(j)))
+            self.check("Verified events", f"{v:.0%}", v >= .6, v >= .4, f"the verifier is sure of {v:.0%} of the passes, lost balls, interceptions and recoveries")
         self.save()
 
     def finish(self):
