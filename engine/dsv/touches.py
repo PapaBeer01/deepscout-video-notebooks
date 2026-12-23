@@ -16,6 +16,8 @@ HOLD_V = 7.0    # m/s: ... and slower than this = at his feet
 HOLD_N = 3      # frames in a row
 WIN = 2         # frames each side for the velocity before / after
 JOIN_S = 4.0    # s: two touches by the same player this close in time are one spell
+TEAM_SD = 0.8   # m: how far off a player's distance to the ball can be; two rivals closer than this are a toss-up
+SWITCH = 2.5    # what a change of team costs when the ball is steady; less after a long gap, nothing in a clear win
 GLANCE_S = 1.2  # s: an opponent's single contact inside a move that carries on this fast is ignored
 
 
@@ -46,6 +48,39 @@ def nearest(ps, pos, teams=("A", "B")):
     return t1, d1, dt
 
 
+def near_per_team(ps, pos):
+    """For each team: its nearest player to the ball at every row, and his distance."""
+    out = {}
+    for tm in ("A", "B"):
+        n, d, _ = nearest(ps, pos[pos.team == tm], teams=(tm,))
+        out[tm] = (n, d)
+    return out
+
+
+def team_path(hits, sd=None, switch=None):
+    """The most likely team for every touch, looked at TOGETHER. hits: rows (time, dist A, dist B, weight).
+    A marker standing next to the receiver is often a few centimetres nearer to the ball than the receiver; one
+    touch alone can't tell them apart, but the touches before and after can. Returns 0 (A) / 1 (B) per touch."""
+    sd, switch = sd or TEAM_SD, SWITCH if switch is None else switch
+    n = len(hits)
+    if not n:
+        return np.zeros(0, int)
+    t = np.array([h[0] for h in hits])
+    D = np.minimum(np.array([[h[1], h[2]] for h in hits], float), 4.0)
+    c = 0.5 * (D / sd) ** 2 * np.array([[min(h[3], 2)] for h in hits]) ** 0.5
+    best, back = c[0].copy(), np.zeros((n, 2), int)
+    for i in range(1, n):
+        s = switch * np.exp(-max(0.0, t[i] - t[i - 1] - 1.0) / 3.0)
+        stay, move = best, best[::-1] + s
+        back[i] = np.where(move < stay, [1, 0], [0, 1])
+        best = np.minimum(stay, move) + c[i]
+    k = np.zeros(n, int)
+    k[-1] = int(np.argmin(best))
+    for i in range(n - 1, 0, -1):
+        k[i - 1] = back[i, k[i]]
+    return k
+
+
 def kinks(t, x, y, win=WIN):
     """Size of the ball's velocity change at each frame, and its speed just before / after."""
     s = lambda v: pd.Series(v).rolling(3, center=True, min_periods=1).mean().where(np.isfinite(v)).values
@@ -62,7 +97,10 @@ def spells(ps, pos):
     """Spells like events._spells (track, team, t0, t1, i0, i1, x0, y0, x1, y1) plus w = strength of the contact:
     1 = a single change of the ball's path, 2+ = the ball was at his feet or he touched it more than once."""
     t, x, y = ps.time_s.values, ps.ball_x_m.values, ps.ball_y_m.values
-    near, dist, _ = nearest(ps, pos)
+    per = near_per_team(ps, pos)
+    dA, dB = per["A"][1], per["B"][1]
+    near = np.where(dA <= dB, per["A"][0], per["B"][0])
+    dist = np.minimum(dA, dB)
     team = pos.groupby("track_id").team.first().to_dict()
     k, _, va = kinks(t, x, y)
     sp = np.hypot(*va.T)
@@ -71,14 +109,16 @@ def spells(ps, pos):
     for i in np.flatnonzero((k >= KINK) & (k >= np.roll(k, 1)) & (k >= np.roll(k, -1))):
         j = min(range(max(0, i - 1), min(n, i + 2)), key=lambda q: dist[q])
         if dist[j] <= KINK_R:
-            hits.append((i, near[j], 1))
+            hits.append((i, j, 1))
     slow = (dist <= HOLD_R) & (np.nan_to_num(sp, nan=99) <= HOLD_V)
     run = 0
     for i in range(n):
         run = run + 1 if slow[i] and i and near[i] == near[i - 1] else int(slow[i])
         if run >= HOLD_N:
-            hits.append((i, near[i], 2))
+            hits.append((i, i, 2))
     hits.sort()
+    who = team_path([(t[i], dA[j], dB[j], w) for i, j, w in hits])
+    hits = [(i, per["AB"[k]][0][j], w) for (i, j, w), k in zip(hits, who) if per["AB"[k]][1][j] <= 2.5]
     S = []
     for i, p, w in hits:
         if S and S[-1]["track"] == p and t[i] - S[-1]["t1"] < JOIN_S:
