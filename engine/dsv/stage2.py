@@ -65,9 +65,34 @@ def homographies(video, S, out, cfg, log=print):
     return pitch.build(frames, segs, camH, anchors, log=log)
 
 
+def ball_on_pitch(S, Hs, path, cfg, log=print, edge=1.5):
+    """Spare balls lie beyond the touchline and behind the goals, and the ball model is as sure of them as of the
+    match ball. Stage 1 chose the ball before it knew where the lines are; now it is known, so drop every candidate
+    more than `edge` m outside the pitch and find the best path again. Frames with no mapping keep all candidates."""
+    from . import ball as ballmod
+    fr, gone, n = [], 0, 0
+    for bf in S["ballframes"]:
+        h = Hs.get(bf["f"])
+        c = bf["cands"]
+        if h is not None and c:
+            xy = pitch.to_pitch(h[0], [q[:2] for q in c])
+            ok = (xy[:, 0] > -edge) & (xy[:, 0] < L + edge) & (xy[:, 1] > -edge) & (xy[:, 1] < W + edge)
+            n += len(c)
+            gone += int((~ok).sum())
+            c = [q for q, k in zip(c, ok) if k]
+        fr.append(dict(bf, cands=c))
+    if not gone:
+        return path
+    new = ballmod.solve_path(fr, cfg)
+    moved = sum(1 for p, q in zip(path, new) if p and (not q or np.hypot(p[0] - q[0], p[1] - q[1]) > 20))
+    log(f"ball: {gone} of {n} candidates were outside the pitch (spare balls, staff); the ball's path changed in {moved} of {len(path)} frames")
+    return new
+
+
 def run(video, S, teams, colours, path, out, cfg, log=print):
     fps = S["fps"]
     Hs = homographies(video, S, out, cfg, log)
+    path[:] = ball_on_pitch(S, Hs, path, cfg, log)
 
     # ---- players in metres (feet = bottom centre of the box) ----
     pos = defaultdict(list)  # tid -> [(frame, t, x, y)]
@@ -303,6 +328,11 @@ def run(video, S, teams, colours, path, out, cfg, log=print):
         f"(ball placed on the pitch in {len(ballm)} of {len(frames)} frames)")
 
     # ---- files ----
+    with open(out / "ball.csv", "w", newline="") as fh:  # again: the path may have changed (ball_on_pitch)
+        w = csv.writer(fh)
+        w.writerow(["frame", "time_s", "segment", "x", "y", "kind"])
+        for bf, p in zip(S["ballframes"], path):
+            w.writerow([bf["f"], round(bf["t"], 3), bf["seg"], *(("%.1f" % p[0], "%.1f" % p[1], p[2]) if p else ("", "", "none"))])
     with open(out / "positions.csv", "w", newline="") as fh:
         w = csv.writer(fh)
         w.writerow(["frame", "time_s", "track_id", "team", "role", "x_m", "y_m", "speed_mps"])

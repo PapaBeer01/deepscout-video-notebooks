@@ -24,6 +24,7 @@ import numpy as np
 import pandas as pd
 
 from dsv import judge as _judge
+from dsv import touches as _touches
 
 L, W = 105.0, 68.0
 GOAL_Y = (W / 2 - 3.66, W / 2 + 3.66)
@@ -153,6 +154,7 @@ def _features(cid, a, b, half, right, conf, t, bx, by, life):
                 goal_d_b=round(_goal_dist(bx0, by0, right), 1) if np.isfinite(bx0) else np.nan,
                 a_on_line=int(np.isfinite(ay) and min(abs(ay), abs(ay - W)) <= 1.5),
                 new_track=int(bool(la and lb and abs(lb[0] - la[1]) < 1.5)),
+                w_a=int(a.get("w", 2)), w_b=int(b.get("w", 2)), i_a=int(a["i1"]), i_b=int(b["i0"]),
                 shot_rule=0, rule="",
                 # raw positions (not features): used if the judge adds an event the rules missed
                 rx0=fl(a["x1"]), ry0=fl(a["y1"]), rx1=fl(b["x0"]), ry1=fl(b["y0"]))
@@ -205,7 +207,9 @@ def _offsides(e, ps, pos, H, log=print):
     return out
 
 
-def detect(res, log=print):
+def detect(res, log=print, mode="touch"):
+    """mode: "touch" (the ball's path shows who touched it) or "nearest" (the older rules, kept as a fallback)."""
+    touch = mode == "touch"
     res = Path(res)
     ps = pd.read_csv(res / "possession.csv")
     H = json.loads((res / "halves.json").read_text())
@@ -215,7 +219,7 @@ def detect(res, log=print):
     ps.loc[off, ["ball_x_m", "ball_y_m"]] = np.nan
     restarts = H.get("restarts", [])
     hs = None
-    if (res / "positions.csv").exists():  # the holder's own running speed, to tell a fast dribble from a pass
+    if not touch and (res / "positions.csv").exists():  # the holder's own running speed, to tell a fast dribble from a pass
         pos = pd.read_csv(res / "positions.csv", usecols=["frame", "track_id", "speed_mps"])
         step = int(np.median(np.diff(np.unique(pos.frame.values[:5000])))) or 1
         sp_map = dict(zip(zip(pos.frame.values, pos.track_id.values), pos.speed_mps.values))
@@ -225,7 +229,11 @@ def detect(res, log=print):
     if (res / "tracklets.csv").exists():  # when each track starts and ends: a new track right where an old one
         tl = pd.read_csv(res / "tracklets.csv")  # stopped is the same player, not a pass
         life = {int(r.track_id): (r.first_s, r.last_s) for r in tl.itertuples()}
-    sp = _spells(ps, hs)
+    if touch:
+        sp = _touches.spells(ps, pd.read_csv(res / "positions.csv", usecols=["frame", "track_id", "team", "x_m", "y_m"]))
+    else:
+        sp = _spells(ps, hs)
+        sp["w"] = 2
     sp_all = sp  # every spell, for finding the shot of a goal (the dead time below must not hide it)
     gpath = res / "goals.csv"
     goals = pd.read_csv(gpath) if gpath.exists() and gpath.stat().st_size > 5 else pd.DataFrame()
@@ -237,6 +245,9 @@ def detect(res, log=print):
     t, bx, by = ps.time_s.values, ps.ball_x_m.values, ps.ball_y_m.values
     ev = []
     cands = []
+    nxt_team = dict(zip(sp.i0.values, sp.team.shift(-1).values))  # who has it after each spell
+    prev_t1 = dict(zip(sp.i0.values, sp.t1.shift(1).fillna(-99).values))  # when the spell before it ended
+    same_next = lambda a, b: a["team"] == b["team"]
     R = sp.to_dict("records")
     for ia, (a, b) in enumerate(zip(R, R[1:])):
         prev = R[ia - 1] if ia > 0 else None
@@ -266,6 +277,8 @@ def detect(res, log=print):
                 if (d > 6 and d / dt > 8 and _goal_dist(a["x1"], a["y1"], right) < 30
                         and not on_byline and not outside):
                     shot = True
+        if touch and a["team"] in ("A", "B"):
+            shot = _touches.shot_like(a, b, t, bx, by, right) is not None and not (same_next(a, b) and gap < 0.9)
         f["shot_rule"] = int(shot)
         if shot:
             f["rule"] = "shot"
@@ -286,23 +299,28 @@ def detect(res, log=print):
             continue  # ball lost from view or out of play: no event
         d = float(np.hypot(b["x0"] - a["x1"], b["y0"] - a["y1"]))
         same = a["team"] == b["team"]
-        if not same and d >= 3 and (b["t1"] - b["t0"] < DUEL_KEEP or d < 5):
+        kept = b["w"] >= 2 or nxt_team.get(b["i0"]) == b["team"]  # he, or a team-mate next, really had it
+        if not same and d >= (2 if touch else 3) and ((not kept) if touch else (b["t1"] - b["t0"] < DUEL_KEEP or d < 5)):
             f["rule"] = "x:brief_touch"
             continue  # a touch by an opponent who did not keep it: not a clear turnover
         if same and a["track"] == b["track"]:
             f["rule"] = "x:same_track"
             continue
-        if same and d < 3 and gap < 0.8:
+        if same and (d < 2 if touch else (d < 3 and gap < 0.8)):
             f["rule"] = "x:tiny_layoff"
             continue  # the same player picked up by a new track, or a tiny lay-off: not counted
         la, lb = life.get(a["track"]), life.get(b["track"])
         if same and la and lb and abs(lb[0] - la[1]) < 1.5 and d < 8 and lb[0] >= la[1] - 0.5:
             f["rule"] = "x:new_track"
             continue  # the tracker lost the player and started a new track on him
-        if not same and d < 3:
+        if not same and d < (2 if touch else 3):
             kind = _duel_kind(prev, a)
             f["duel_kind"] = kind
-            if b["t1"] - b["t0"] < DUEL_KEEP or gap > 1.2 or (kind == "tackle" and gap > 0.6):
+            if touch:
+                scrappy = not kept or gap > 1.0
+            else:
+                scrappy = b["t1"] - b["t0"] < DUEL_KEEP or gap > 1.2 or (kind == "tackle" and gap > 0.6)
+            if scrappy:
                 f["rule"] = "x:fifty_fifty"
                 continue  # a 50-50 that nobody really won
             ev.append(dict(t=round(b["t0"], 2), half=half, type="tackle/duel won", team=b["team"], track=b["track"],
@@ -316,8 +334,14 @@ def detect(res, log=print):
         prog = same and not own40 and (d0 - d1 >= 10 or (_in_box(b["x0"], b["y0"], right) and not _in_box(a["x1"], a["y1"], right)))
         on_line = min(abs(a["y0"]), abs(a["y0"] - W)) <= 1.5 and min(abs(a["y1"]), abs(a["y1"] - W)) <= 1.5
         throw = on_line and a["t1"] - a["t0"] >= 0.8 and 2 < a["x0"] < L - 2
+        if touch:
+            dead_ball = a["t0"] - prev_t1.get(a["i0"], -99) > 2.5
+            edge_y, edge_x = min(abs(a["y0"]), abs(a["y0"] - W)), min(abs(a["x0"]), abs(a["x0"] - L))
+            throw = dead_ball and edge_y <= 2.5 and edge_x > 2.5
         corner = (a["x0"] < 2 or a["x0"] > L - 2) and (a["y0"] < 2 or a["y0"] > W - 2)
-        if (min(abs(a["y1"]), abs(a["y1"] - W)) <= 1.5 or a["y1"] < 0 or a["y1"] > W) and not throw:
+        if touch:
+            corner = dead_ball and edge_x <= 3 and edge_y <= 3
+        if (min(abs(a["y1"]), abs(a["y1"] - W)) <= 1.5 or a["y1"] < 0 or a["y1"] > W) and not throw and not corner:
             # a ball parked outside the touchline (spare ball, ball boy) is not a pass
             if a["y0"] < -1.5 or a["y0"] > W + 1.5:
                 f["rule"] = "x:parked_ball"
@@ -434,4 +458,6 @@ def detect(res, log=print):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("results")
-    detect(ap.parse_args().results)
+    ap.add_argument("--mode", choices=["touch", "nearest"], default="touch")
+    a = ap.parse_args()
+    detect(a.results, mode=a.mode)

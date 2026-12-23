@@ -8,6 +8,21 @@ Open in Kaggle (needs a Kaggle account, phone-verified):
 Settings for both: Accelerator **GPU T4 x2**, **Internet on**.
 Training also needs a Kaggle secret named `ROBOFLOW_API_KEY` (Add-ons → Secrets). No keys or private links are stored in these notebooks.
 
+## Branch engine-v2: what's new
+
+Built on `scoring-tool` (which holds `lineup-local-save-duels`). Open the analyse notebook from this branch: `CODE_BRANCH` is already `engine-v2`.
+
+- **Events from touches** (`dsv/touches.py`): the ball's change of speed or direction shows who touched it. On Metrica open data game 2 (not used for tuning) with our kinds of errors added: passes found 53% -> 76%, lost balls 16% -> 48%. `--events nearest` brings the old rules back.
+- **Event verifier** (`dsv/verify.py`): a second opinion on every pass, lost ball, interception and recovery. Each gets a real chance of being right, for the event and for the two players, and is confirmed, sent to you, or rejected (`events_rejected.csv`). Shots always go to you. `missed.csv` lists likely events the rules threw away; answer them in the Tagger ("Did we miss these?").
+- **Who is who** (`dsv/identity.py`): all track ends are matched at once; "sure" chains and "probable" players. Naming one card in the Tagger suggests the same name for his other pieces.
+- **Ball**: spare balls outside the lines are dropped once the pitch is mapped, and the ball model can run on 640 px tiles at full size (`BALL_TILE`, `BALL_EVERY`).
+- **Teams**: the whole track votes, not its first 5 seconds. `KITS` fixes the two shirt colours when a third colour gets in the way.
+- **Halves and goals**: one false clock box can no longer end the match; kick-offs with a few wrongly coloured players count when the ball is on the centre spot after a goal-mouth visit; the scorer comes from which goal the ball was in.
+- **Run health** (`dsv/health.py`, `status.json`): every step and its errors, plus checks on teams, pitch, ball, passes and shots. Shown at the end of the run and at the top of the Tagger.
+- **Phone**: `results_phone.zip` (photos and small clips, no match video) opens in the same Tagger, which shows one clip at a time on a phone.
+
+Tests: `METRICA=folder python engine/tests/bench_events.py`, `bench_identity.py`, `train_verifier.py` (data: github.com/metrica-sports/sample-data, saved as g1_/g2_ files).
+
 ## Branch lineup-local-save-duels: what's new
 
 - **Who is who.** In the Tagger, a name only counts for actions of that player's own team. Automatic naming leaves a track unnamed when the join isn't clear-cut, and never names a track whose kit colour flips between the teams (the tracker jumped to another player). Where two team-mates crossed within 1.2 m and both tracks carry on, the Clips tab lists the moment: their actions after it aren't credited until you say "Names still right" or "Swapped after this". Tracks far from a player's usual area are flagged on the Players tab. All of this runs in the Tagger on an existing results.zip.

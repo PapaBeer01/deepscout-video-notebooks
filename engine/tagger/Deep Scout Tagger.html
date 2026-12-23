@@ -49,6 +49,7 @@ main{max-width:1320px;margin:0 auto;padding:18px 16px 60px}
       <p style="margin-top:0"><b>Drop results.zip here</b></p>
       <label class="btn go">Choose results.zip<input type="file" id="pickzip" accept=".zip" hidden></label>
       <label class="btn">or an unzipped folder<input type="file" id="pickdir" webkitdirectory directory multiple hidden></label>
+      <p class="small mute" style="margin:10px 0 0">On a phone? Choose <b>results_phone.zip</b> instead: same match, small file. Your tags follow you between phone and computer.</p>
       <p id="loadmsg" style="margin-bottom:0;color:var(--warn);font-weight:600"></p>
     </div>
   </div>
@@ -92,6 +93,14 @@ th{position:sticky;top:0;background:#09100d;color:var(--mute);font-weight:500;cu
 #dlg .box{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:20px;width:min(420px,92vw)}
 #dlg label{display:block;margin:10px 0 4px;color:var(--mute);font-size:14px}#dlg input{width:100%}
 .toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#0a110e;border:1px solid var(--acc);border-radius:10px;padding:10px 16px;z-index:30}
+@media(max-width:640px){
+header{gap:4px;padding:6px 8px}header b{font-size:14px;margin-right:4px}header .sp{display:none}#match{display:none}
+nav{flex-wrap:nowrap;overflow-x:auto;order:9;width:100%;scrollbar-width:none}nav button{white-space:nowrap;padding:10px 12px;min-height:44px;flex:none}
+.toast{bottom:auto;top:96px;width:max-content;max-width:88vw}.hint.long{display:none}
+main{padding:12px 10px 90px}.open{min-height:0;gap:16px}.drop{padding:22px 14px}.drop .btn{display:block;margin:8px 0;min-height:48px;padding:12px}
+.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.grid{grid-template-columns:1fr}.pics{height:150px}
+input,select{font-size:16px!important}
+.ev{padding:8px;gap:10px}.ev .row>.btn{min-height:52px;flex:1 1 44%}.ev .row>select{flex:1 1 100%;min-height:48px}.ev .ok,.ev .x,.ev .my,.ev .mn{font-size:17px;font-weight:650}}
 @media(max-width:860px){.ev,.watch{grid-template-columns:1fr}.task{grid-template-columns:auto minmax(0,1fr)}.task .btn{grid-column:1/-1}}
 </style>
 <script>
@@ -101,7 +110,7 @@ const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const mmss = t => `${Math.floor(t / 60)}'${String(Math.floor(t % 60)).padStart(2, "0")}`;
 let SRC = null, M = null, KEY = "", URLS = {}, VIDEO_NAME = null;
-const blank = () => ({ players: {}, chainPlayer: {}, gone: {}, evFix: {}, minutes: {}, teams: {}, goals: {}, addGoals: [], addEvents: [], lineup: null, sug: {} });
+const blank = () => ({ players: {}, chainPlayer: {}, gone: {}, evFix: {}, minutes: {}, teams: {}, goals: {}, addGoals: [], addEvents: [], lineup: null, sug: {}, missed: {} });
 let S = blank();
 let tab = "todo", sel = new Set(), F = { team: "all", show: "untagged", ev: "todo", wtype: "all" }, sortBy = "minutes", per90 = false;
 
@@ -330,7 +339,7 @@ const goals = () => M.events.filter(e => e.type === "shot" && e.outcome === "goa
 const clips = () => M.events.filter(e => e.clip);
 const addedGoals = () => (S.addGoals || []).map((g, i) => ({ eid: "u" + i, t: g.t, half: g.half, type: "shot", outcome: "goal", team: g.team,
   track: null, to_track: null, conf: 1, added: true, _player: g.player || null }));
-const addedEvents = () => (S.addEvents || []).map((a, i) => ({ eid: "x" + i, t: a.t, type: a.type, outcome: a.type === "pass" ? "complete" : undefined,
+const addedEvents = () => (S.addEvents || []).map((a, i) => ({ eid: "x" + i, t: a.t, type: a.type, outcome: a.outcome || (a.type === "pass" ? "complete" : undefined),
   team: a.team, track: null, to_track: null, conf: 1, added: true, mine: i, duel_kind: a.kind || null, _player: a.player || null }));
 const scoreOf = tm => goals().filter(g => g.team === tm && S.goals[g.eid] !== "no").length + addedGoals().filter(g => g.team === tm).length;
 function mainChains() { return Object.entries(chainTracks()).map(([c, ts]) => ({ c, team: ts[0].team, seen: ts.reduce((a, t) => a + t.seen, 0) }))
@@ -348,13 +357,14 @@ function tasks() {
     { id: "goals", title: `Confirm ${gl.length} goal${gl.length === 1 ? "" : "s"}`, why: "Check the scorer and that it really was a goal.", done: glDone === gl.length, n: gl.length, d: glDone, go: "review", f: "goals" },
     { id: "players", title: `Name the main players (${big.length})`, why: "Everyone the camera followed for 2+ minutes. One tag covers all their pieces.", done: bigDone === big.length, n: big.length, d: bigDone, go: "players" },
     { id: "clips", title: `Check ${cl.length} clips`, why: "Shots, key actions and the events the program was least sure of.", done: clDone === cl.length, n: cl.length, d: clDone, go: "review" },
+    ...((M.missed || []).length ? [{ id: "missed", title: `Did we miss these? (${M.missed.length})`, why: "Moments the program threw away but the verifier thinks were real passes. Your answers teach it.", done: M.missed.every(m => S.missed?.[m.cid]), n: M.missed.length, d: M.missed.filter(m => S.missed?.[m.cid]).length, go: "review", f: "missed" }] : []),
     { id: "mins", title: "Minutes played", why: "Type the real minutes for each player, for correct per-90 numbers.", done: players > 0 && minsDone === players, n: players, d: minsDone, go: "stats" },
   ];
 }
 function navBadges() {
   if (!M) return; const T = Object.fromEntries(tasks().map(t => [t.id, t]));
   const left = t => M.lite ? 0 : Math.max(0, t.n - t.d);
-  const items = [["todo", "Needs you", M.lite ? 0 : tasks().filter(t => !t.done).length], ["lineup", "Lineups", 0], ["players", "Players", left(T.players)], ["review", "Clips", left(T.clips) + left(T.goals)],
+  const items = [["todo", "Needs you", M.lite ? 0 : tasks().filter(t => !t.done).length], ["lineup", "Lineups", 0], ["players", "Players", left(T.players)], ["review", "Clips", left(T.clips) + left(T.goals) + (T.missed ? left(T.missed) : 0)],
     ["watch", "Match video", 0], ["maps", "Maps", 0], ["stats", "Stats & export", 0]];
   $("#nav").innerHTML = items.map(([k, h, n]) => `<button data-t="${k}" class="${tab === k ? "on" : ""}">${h}${n ? `<span class="n">${n}</span>` : ""}</button>`).join("");
 }
@@ -375,8 +385,10 @@ function renderTodo() {
   $("#app").innerHTML = `
   <h2 style="font-size:30px;margin:0 0 6px">${esc(tn("A"))} v ${esc(tn("B"))}</h2>
   <p class="hint">${done === T.length ? "All done. Export the stats on the last tab." : `${T.length - done} thing${T.length - done === 1 ? "" : "s"} need you. Everything else was counted automatically.`}</p>
+  ${healthBox()}
   <div class="kpis">${[["Goals", scoreOf("A") + " – " + scoreOf("B")],
     ["Passes", cnt("pass", "A") + " – " + cnt("pass", "B")], ["Shots", cnt("shot", "A") + " – " + cnt("shot", "B")],
+    ...(ev.some(e => e.status) ? [["Verified", Math.round(ev.filter(e => e.status === "confirmed").length / Math.max(1, ev.length) * 100) + "%"]] : []),
     ["People to tag", mainChains().filter(k => k.seen >= 120).length], ["Clips", clips().length]].map(([h, v]) => `<div class="kpi"><span class="mute small">${h}</span><b>${esc(v)}</b></div>`).join("")}</div>
   <div class="todo">${T.map((t, i) => `<div class="task ${t.done ? "ok" : ""}"><div class="dot">${t.done ? "✓" : i + 1}</div>
     <div><h3>${esc(t.title)}</h3><p>${esc(t.why)}</p>${t.id === "teams" ? teamForm() : `<div class="meter"><i style="width:${t.n ? Math.round(t.d / t.n * 100) : 100}%"></i></div><p class="small">${t.d} of ${t.n} done</p>`}</div>
@@ -423,6 +435,25 @@ function goalDialog(t) {
     d.querySelector("form").onsubmit = e => { e.preventDefault();
       fin({ t: +t.toFixed(1), team: $("#gteam").value, player: $("#gpl").value || null }); };
   });
+}
+const groupOf = c => (M.chains.find(x => String(x.id) === String(c)) || {}).player;
+function spreadName(c, pk) {  // you named one piece: suggest the same name for the pieces the run thinks are the same man
+  const g = groupOf(c), C = chainTracks(); if (g == null) return 0;
+  const iv = x => (C[x] || []).map(t => [t.first, t.last]);
+  const mine = Object.keys(S.chainPlayer).filter(x => S.chainPlayer[x] === pk).flatMap(iv);
+  let n = 0;
+  for (const k of M.chains) { const x = String(k.id); if (k.player !== g || S.chainPlayer[x] || S.gone[x] || C[x]?.[0]?.team !== S.players[pk]?.team) continue;
+    if (iv(x).some(([a, b]) => mine.some(([p, q]) => a < q - 0.5 && p < b - 0.5))) continue;  // he can't be in two places
+    (S.sug ||= {})[x] = { pk, why: "probably the same man as a card you named" }; n++; }
+  return n;
+}
+const openSugs = () => Object.entries(S.sug || {}).filter(([c, g]) => S.players[g.pk] && !S.chainPlayer[c] && !S.gone[c]);
+function healthBox() {  // the run's own report: what worked, what looks wrong
+  const h = M.health; if (!h) return ""; const bad = (h.checks || []).filter(c => c.level === "bad"), warn = (h.checks || []).filter(c => c.level === "warn"), fail = (h.steps || []).filter(x => !x.ok);
+  const good = !bad.length && !fail.length;
+  const li = (c, col) => `<li style="margin:4px 0"><b style="color:${col}">${esc(c.name)}</b>: ${esc(c.text || c.error)}${c.fix ? `. <span class="mute">${esc(c.fix[0].toUpperCase() + c.fix.slice(1))}.</span>` : ""}</li>`;
+  return `<details class="kit" style="margin:0 0 18px;border-color:${good ? (warn.length ? "var(--warn)" : "var(--acc)") : "var(--bad)"}" ${good && !warn.length ? "" : "open"}><summary style="cursor:pointer"><b>${good ? (warn.length ? "The run worked, with points to check" : "The run looks healthy") : "Problems in this run: don't trust the stats yet"}</b></summary>
+    <ul class="small" style="margin:8px 0 0;padding-left:20px">${fail.map(x => li(x, "var(--bad)")).join("")}${bad.map(x => li(x, "var(--bad)")).join("")}${warn.map(x => li(x, "var(--warn)")).join("")}${(h.checks || []).filter(c => c.level === "ok").map(c => li(c, "var(--acc)")).join("")}</ul></details>`;
 }
 async function newPlayer(team) {
   const r = await ask(`New ${tn(team)} player`, [{ k: "name", label: "Name" }, { k: "number", label: "Shirt number" }]); if (!r) return null;
@@ -762,7 +793,7 @@ function renderPlayers() {
   <div class="row"><select id="fteam"><option value="all">Both teams</option><option value="A">${esc(tn("A"))}</option><option value="B">${esc(tn("B"))}</option><option value="other">Other</option></select>
     <select id="fshow"><option value="untagged">Not tagged yet</option><option value="tagged">Tagged</option><option value="unsure">Team unsure</option><option value="all">All</option></select>
     <select id="fpk" aria-label="Only tracks named as"><option value="">Any name</option>${["A", "B"].map(t => `<optgroup label="${esc(tn(t))}">${Object.entries(S.players).filter(([, p]) => p.team === t).sort((a, b) => (+a[1].number || 99) - (+b[1].number || 99)).map(([k]) => `<option value="${k}" ${F.pk === k ? "selected" : ""}>${esc(label(k))}</option>`).join("")}</optgroup>`).join("")}</select>
-    <button class="btn" id="merge">Same player (${sel.size})</button><button class="btn" id="clrsel">Clear names (${sel.size})</button><span class="mute small">${cards.length} shown</span></div>
+    <button class="btn" id="merge">Same player (${sel.size})</button><button class="btn" id="clrsel">Clear names (${sel.size})</button>${openSugs().length ? `<button class="btn go" id="sugall">Accept ${openSugs().length} suggested name${openSugs().length > 1 ? "s" : ""}</button>` : ""}<span class="mute small">${cards.length} shown</span></div>
   <div class="grid">${cards.slice(0, 240).map(k => { const pk = S.chainPlayer[k.c];
     return `<div class="card ${pk ? "done" : ""} ${S.gone[k.c] ? "gone" : ""} ${sel.has(k.c) ? "sel" : ""}" data-c="${k.c}" data-team="${esc(k.team)}">
       <input type="checkbox" class="tick" aria-label="Select" ${sel.has(k.c) ? "checked" : ""}>
@@ -780,6 +811,7 @@ function renderPlayers() {
   $("#fteam").onchange = e => { F.team = e.target.value; render(); };
   $("#fshow").onchange = e => { F.show = e.target.value; render(); };
   $("#fpk").onchange = e => { F.pk = e.target.value || ""; if (F.pk) F.show = "all"; render(); };
+  const sa = $("#sugall"); if (sa) sa.onclick = () => { const L = openSugs(); for (const [c, g] of L) { S.chainPlayer[c] = g.pk; (S.auto ||= {})[c] = { pk: g.pk, why: g.why }; } save(); render(); toast(`${L.length} cards named`); };
   $("#clrsel").onclick = () => { if (!sel.size) return toast("Tick the cards to clear first");
     const n = sel.size; sel.forEach(c => { delete S.chainPlayer[c]; if (S.auto) delete S.auto[c]; }); sel.clear(); save(); render(); toast(`${n} names cleared`); };
   $("#merge").onclick = async () => {
@@ -793,7 +825,7 @@ function renderPlayers() {
     el.querySelector(".tick").onchange = e => { e.target.checked ? sel.add(c) : sel.delete(c); el.classList.toggle("sel", e.target.checked); $("#merge").textContent = `Same player (${sel.size})`; $("#clrsel").textContent = `Clear names (${sel.size})`; };
     el.querySelector(".as").onchange = async e => { let v = e.target.value; if (!v) return;
       if (v === "__new") v = await newPlayer(el.dataset.team); if (!v) { e.target.value = ""; return; }
-      S.chainPlayer[c] = v; delete S.gone[c]; if (S.auto) delete S.auto[c]; save(); render(); };
+      S.chainPlayer[c] = v; delete S.gone[c]; if (S.auto) delete S.auto[c]; const n = spreadName(c, v); save(); render(); if (n) toast(`Named. ${n} more card${n > 1 ? "s" : ""} suggested as the same man`); };
     const acc = el.querySelector(".acc"); if (acc) acc.onclick = () => { S.chainPlayer[c] = S.sug[c].pk; delete S.gone[c]; save(); render(); };
     el.querySelector(".gone").onclick = () => { S.gone[c] ? delete S.gone[c] : (S.gone[c] = 1, delete S.chainPlayer[c]); if (S.auto) delete S.auto[c]; save(); render(); };
   });
@@ -870,16 +902,46 @@ function clipWho(e, f, type) {
   if (wonBall(e) || WONBALL.includes(type)) { const l = lostName(e, f); return wonName(e, f) + (l ? " won it from " + l : ""); }
   return wonName(e, f) + (e.to_track != null && type === "pass" ? " → " + unnamed(e.to_track, f.team || e.team, f.t ?? e.t) : "");
 }
+const PHONE = matchMedia("(max-width:640px)");  // a phone: one clip at a time, and answering moves on to the next
+let UNDO = null;  // the last answer on a phone, for one tap back
+const phoneBar = left => PHONE.matches ? `<div class="row" style="margin:0 0 10px"><b style="flex:1">${left} left</b>${UNDO ? '<button class="btn small" id="undo1">↩ Undo last</button>' : ""}<button class="btn small" id="skip1">Skip</button></div>` : "";
+let SKIP = {};
+function wirePhone(cur) {
+  const u = $("#undo1"), k = $("#skip1");
+  if (u) u.onclick = () => { S = Object.assign(blank(), JSON.parse(UNDO)); UNDO = null; save(); render(); };
+  if (k) k.onclick = () => { if (cur != null) SKIP[cur] = 1; render(); };
+  const v = $("#app .ev video"); if (PHONE.matches && v) { v.loop = true; v.autoplay = true; }
+}
+function renderMissed() {
+  let L = (M.missed || []).filter(m => !S.missed?.[m.cid]); const nL = L.length;
+  if (PHONE.matches) L = L.filter(m => !SKIP["m" + m.cid]).slice(0, 1);
+  $("#app").innerHTML = `<p class="hint">The program threw these moments away, but the verifier thinks a pass was played. Say what you see: a yes is added to the stats, and every answer teaches the program.</p>
+  <div class="row"><select id="fev"><option value="todo">Not checked yet</option><option value="goals">Goals</option><option value="missed">Did we miss these?</option><option value="all">All clips</option></select><span class="mute small">${nL} left</span></div>
+  ${phoneBar(nL)}
+  ${L.map(m => `<div class="ev" data-m="${m.cid}"><video data-src="${esc("clips/" + m.clip)}" controls muted playsinline preload="metadata"></video>
+    <div><div><span class="tag" style="background:${esc(tc(m.team))};color:#000">${esc(tn(m.team))}</span><span class="tag">${m.complete ? "pass?" : "pass, lost?"}</span><span class="tag">${mmss(m.t)}</span></div>
+      <div class="who" style="margin:4px 0">${esc(trackName(m.track) + " → " + trackName(m.to_track))}</div><div class="mute small">Verifier: ${Math.round(m.p * 100)}% likely</div>
+      <div class="row" style="margin:12px 0 0"><button class="btn go my">✓ Yes, a pass</button><button class="btn no mn">✗ Nothing there</button></div></div></div>`).join("") || '<p class="mute">Nothing left here.</p>'}`;
+  wirePhone(L[0] ? "m" + L[0].cid : null); fillMedia(); $("#fev").value = "missed"; $("#fev").onchange = e => { F.ev = e.target.value; render(); };
+  $("#app").querySelectorAll("[data-m]").forEach(el => { const m = M.missed.find(x => String(x.cid) === el.dataset.m);
+    const ans = v => { UNDO = JSON.stringify(S); (S.missed ||= {})[m.cid] = v;
+      if (v === "pass") S.addEvents = (S.addEvents || []).concat({ t: m.t, type: "pass", outcome: m.complete ? "complete" : "intercepted", team: m.team, player: onTeam(playerAt(m.track, m.t), m.team) }).sort((p, q) => p.t - q.t);
+      save(); if (PHONE.matches) render(); else el.remove(); };
+    el.querySelector(".my").onclick = () => ans("pass"); el.querySelector(".mn").onclick = () => ans("none"); });
+}
 function renderReview() {
+  if (!M.lite && F.ev === "missed") return renderMissed();
   if (M.lite) { $("#app").innerHTML = '<p class="hint">No clips in this older results file. Run the match again with the re-imported notebook.</p>'; return; }
   let evs = clips();
   if (F.ev === "goals") evs = goals().filter(e => e.clip);
   else if (F.ev === "todo") evs = evs.filter(e => !S.evFix[e.eid]);
+  const nEv = evs.length; if (PHONE.matches) evs = evs.filter(e => !S.evFix[e.eid] && !SKIP[e.eid]).slice(0, 1);
   const playersOf = team => Object.entries(S.players).filter(([, p]) => p.team === team);
   $("#app").innerHTML = `
   ${crossPanel()}
-  <p class="hint">Mark each clip: correct, not an event, or fix its type or player. Goals first. Only these need you. For a duel, tackle or interception, <b>Won by</b> and <b>Lost by</b> set the two players (either team), and <b>⇄ Other side won it</b> swaps them when the program got the winner the wrong way round.</p>
-  <div class="row"><select id="fev"><option value="todo">Not checked yet</option><option value="goals">Goals</option><option value="all">All clips</option></select><span class="mute small">${evs.length} shown</span></div>
+  <p class="hint long">Mark each clip: correct, not an event, or fix its type or player. Goals first. Only these need you. For a duel, tackle or interception, <b>Won by</b> and <b>Lost by</b> set the two players (either team), and <b>⇄ Other side won it</b> swaps them when the program got the winner the wrong way round.</p>
+  <div class="row"><select id="fev"><option value="todo">Not checked yet</option><option value="goals">Goals</option>${(M.missed || []).length ? '<option value="missed">Did we miss these?</option>' : ""}<option value="all">All clips</option></select><span class="mute small">${nEv} shown</span></div>
+  ${phoneBar(nEv)}
   ${evs.slice(0, 60).map(e => { const f = S.evFix[e.eid] || {}, type = f.type || e.type, duel = wonBall(e) || WONBALL.includes(type);
     const isGoal = e.type === "shot" && e.outcome === "goal";
     return `<div class="ev ${f.ok === true ? "ok" : f.ok === false ? "bad" : ""}" data-e="${e.eid}">
@@ -887,18 +949,18 @@ function renderReview() {
       <div><div><span class="tag tm" style="background:${esc(tc(f.team || e.team))};color:#000">${esc(tn(f.team || e.team))}</span><span class="tag">${esc(type)}${kindOf(e, f) ? " · " + esc(kindOf(e, f)) : ""}</span><span class="tag">${mmss(e.t)}</span>
         ${e.outcome ? `<span class="tag">${esc(e.outcome)}</span>` : ""}${e.type === "shot" && e.xg != null ? `<span class="tag">xG ${(+e.xg).toFixed(2)}</span>` : ""}${e.type === "offside" && e.offside_m != null ? `<span class="tag">${(+e.offside_m).toFixed(1)} m beyond the line${e.keeper_seen === false ? ", keeper not in shot" : ""}</span>` : ""}</div>
         <div class="who" style="margin:4px 0">${esc(clipWho(e, f, type))}</div>
-        <div class="mute small">Program's confidence ${Math.round((e.conf || 0) * 100)}% · clip runs ${clipWin(e)[0]} s before to ${clipWin(e)[1]} s after the tag</div>
+        <div class="mute small">${e.status ? (e.status === "confirmed" ? "Verified" : "Needs your eyes") + (e.why ? ": " + esc(e.why) : "") + "<br>" : ""}${e.status && e.conf_players == null ? "" : `Program's confidence ${Math.round((e.conf || 0) * 100)}%${e.conf_players != null ? `, right players ${Math.round(e.conf_players * 100)}%` : ""} · `} clip runs ${clipWin(e)[0]} s before to ${clipWin(e)[1]} s after the tag</div>
         <div class="row" style="margin:12px 0 0"><button class="btn go ok">✓ ${isGoal ? "Goal confirmed" : "Correct"}</button><button class="btn no x">✗ ${isGoal ? "Not a goal" : "Not an event"}</button>
           <select class="ty" aria-label="Type">${TYPES.map(t => `<option ${t === type ? "selected" : ""}>${t}</option>`).join("")}</select>
           <select class="pl" aria-label="${duel ? "Who won the ball" : isGoal ? "Scorer" : "Player"}">${bothTeamsOpts(f.player, (duel ? "Won by" : isGoal ? "Scorer" : "Player") + ": as detected")}</select>
           ${duel ? `<select class="ls" aria-label="Who lost the ball">${bothTeamsOpts(f.loser, "Lost by: as detected")}</select><button class="btn sw">⇄ Other side won it</button>
           ${type === "tackle/duel won" ? `<select class="kd" aria-label="Kind of duel"><option value="">Kind of duel?</option>${KINDS.map(k => `<option ${k === kindOf(e, f) ? "selected" : ""}>${k}</option>`).join("")}</select>` : ""}` : ""}</div></div></div>`; }).join("") || '<p class="mute">Nothing left here.</p>'}`;
-  fillMedia(); wireCross($("#app"));
+  wirePhone(evs[0]?.eid); fillMedia(); wireCross($("#app"));
   $("#fev").value = F.ev; $("#fev").onchange = e => { F.ev = e.target.value; render(); };
   $("#app").querySelectorAll(".ev").forEach(el => { const id = el.dataset.e, fx = () => (S.evFix[id] ||= {});
     const goal = goals().some(g => String(g.eid) === id);
-    const mark = ok => { fx().ok = ok; if (goal) S.goals[id] = ok ? "yes" : "no"; save(); el.classList.toggle("ok", ok); el.classList.toggle("bad", !ok); };
-    el.querySelector(".ok").onclick = () => mark(true); el.querySelector(".x").onclick = () => mark(false);
+    const mark = ok => { fx().ok = ok; if (goal) S.goals[id] = ok ? "yes" : "no"; save(); if (PHONE.matches && next) return render(); el.classList.toggle("ok", ok); el.classList.toggle("bad", !ok); };
+    let next = false; el.querySelector(".ok").onclick = () => { UNDO = JSON.stringify(S); next = true; mark(true); }; el.querySelector(".x").onclick = () => { UNDO = JSON.stringify(S); next = true; mark(false); };
     el.querySelector(".ty").onchange = e => { fx().type = e.target.value; mark(true); };
     const ev = M.events.find(x => String(x.eid) === id);
     const redraw = () => { const f = S.evFix[id] || {}, t = f.team || ev.team, tag = el.querySelector(".tm");

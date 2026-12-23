@@ -71,7 +71,25 @@ def clip_window(etype):
     return (2.5, 1.0) if etype in WON_BALL else (1.5, 2.0)
 
 
-def build(res, video, max_clips=150, log=print, lineup=None, video_start=None):
+def _clip(video, tr, sc, full, win, t, track, etype, path):
+    """Cut one clip centred on the player. Returns its window (from, to) around the event, or None."""
+    (VW, VH), (cw, ch) = full, win
+    pre, post = clip_window(etype)
+    b = tr[(tr.track_id == track) & tr.time_s.between(t - pre, t + post)] if pd.notna(track) else tr.iloc[:0]
+    if len(b) and (cw, ch) != (VW, VH):
+        cx, cy = float(((b.x1 + b.x2) / 2).median() * sc), float(((b.y1 + b.y2) / 2).median() * sc)
+        x0, y0 = int(min(max(0, cx - cw / 2), VW - cw)) // 2 * 2, int(min(max(0, cy - ch / 2), VH - ch)) // 2 * 2
+        vf = f"crop={cw}:{ch}:{x0}:{y0}"
+    else:
+        vf = "scale='min(1280,iw)':-2"
+    t0 = max(0.0, t - pre)
+    cmd = ["ffmpeg", "-loglevel", "error", "-y", "-ss", f"{t0:.2f}", "-i", str(video), "-t", f"{t + post - t0:.2f}",
+           "-vf", vf, "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
+           "-movflags", "+faststart", str(path)]
+    return (round(t0 - t, 2), post) if subprocess.run(cmd).returncode == 0 else None
+
+
+def build(res, video, max_clips=150, max_missed=30, log=print, lineup=None, video_start=None):
     res, video = Path(res), Path(video)
     out = res / "review_pack"
     (out / "crops").mkdir(parents=True, exist_ok=True)
@@ -84,7 +102,13 @@ def build(res, video, max_clips=150, log=print, lineup=None, video_start=None):
     ph = pd.read_csv(res / "physical_tracks.csv") if (res / "physical_tracks.csv").exists() else pd.DataFrame()
     teams = json.loads((res / "teams.json").read_text()) if (res / "teams.json").exists() else {}
 
-    chain = stitch(tl, pos)
+    if (res / "identity.csv").exists():  # dsv/identity.py: sure chains, and which chains are probably one player
+        idt = pd.read_csv(res / "identity.csv")
+        chain, who = dict(zip(idt.track_id, idt.chain)), dict(zip(idt.chain, idt.player))
+        for t in tl.track_id[~tl.track_id.isin(idt.track_id)]:  # referees, staff and others: one piece each
+            chain[int(t)] = who[int(t)] = int(t)
+    else:
+        chain, who = stitch(tl, pos), {}
     seen_s = pos.groupby("track_id").time_s.agg(lambda s: s.max() - s.min())
     log(f"review pack: {len(chain)} tracks stitched into {len(set(chain.values()))} players-to-be")
 
@@ -144,28 +168,29 @@ def build(res, video, max_clips=150, log=print, lineup=None, video_start=None):
         ev = ev.reset_index().rename(columns={"index": "eid"})
         pri = np.where(ev.type.eq("shot"), 0, np.where(ev.get("key_pass", False) | ev.type.isin(["tackle/duel won", "corner", "offside"]), 1, 2))
         order = ev.assign(p=pri).sort_values(["p", "conf"])
-        pick = order[(order.p < 2) | (order.conf < 0.6)].head(max_clips)
+        if "status" in ev:  # the verifier decides who needs a look: shots, then what it could not confirm, by what it is worth
+            order = order[(order.p < 1) | (order.status == "check") | (order.type == "offside")]
+            worth = order.get("progressive", False).fillna(False).astype(bool) | order.get("into_box", False).fillna(False).astype(bool)
+            order = order.assign(w=np.where(order.p < 1, 0, np.where(worth | (order.p < 2), 1, 2)), u=(order.conf - 0.5).abs()).sort_values(["w", "u"])
+            pick = order.head(max_clips)
+        else:
+            pick = order[(order.p < 2) | (order.conf < 0.6)].head(max_clips)
         VH = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         cw, ch = (min(VW, 1280), min(VH, 720)) if VW >= 1600 else (VW, VH)  # 1080p: a 1280x720 window = 1.5x zoom
         for r in pick.itertuples():
-            name = f"e{r.eid}.mp4"
-            pre, post = clip_window(r.type)
-            # centre the window on the player in the event, over the clip's 3.5 s (the camera pans)
-            b = tr[(tr.track_id == r.track) & tr.time_s.between(r.t - pre, r.t + post)] if pd.notna(r.track) else tr.iloc[:0]
-            if len(b) and (cw, ch) != (VW, VH):
-                cx, cy = float(((b.x1 + b.x2) / 2).median() * sc), float(((b.y1 + b.y2) / 2).median() * sc)
-                x0 = int(min(max(0, cx - cw / 2), VW - cw)) // 2 * 2
-                y0 = int(min(max(0, cy - ch / 2), VH - ch)) // 2 * 2
-                vf = f"crop={cw}:{ch}:{x0}:{y0}"
-            else:
-                vf = "scale='min(1280,iw)':-2"
-            t0 = max(0.0, r.t - pre)
-            cmd = ["ffmpeg", "-loglevel", "error", "-y", "-ss", f"{t0:.2f}", "-i", str(video), "-t", f"{r.t + post - t0:.2f}",
-                   "-vf", vf, "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
-                   "-movflags", "+faststart", str(out / "clips" / name)]
-            if subprocess.run(cmd).returncode == 0:
-                clips[int(r.eid)] = name
-                wins[int(r.eid)] = (round(t0 - r.t, 2), post)
+            got = _clip(video, tr, sc, (VW, VH), (cw, ch), r.t, r.track, r.type, out / "clips" / f"e{r.eid}.mp4")
+            if got:
+                clips[int(r.eid)], wins[int(r.eid)] = f"e{r.eid}.mp4", got
+    # likely events the rules threw away: "did we miss a pass here?" Your answers teach the judge to add them
+    missed = []
+    if len(ev) and (res / "missed.csv").exists():
+        ms = pd.read_csv(res / "missed.csv").head(max_missed)
+        for r in ms.itertuples():
+            name = f"m{r.cid}.mp4"
+            got = _clip(video, tr, sc, (VW, VH), (cw, ch), r.t, r.track, "pass", out / "clips" / name)
+            if got:
+                missed.append(dict(cid=int(r.cid), t=float(r.t), team=r.team, track=int(r.track), to_track=int(r.to_track), to_team=r.to_team,
+                                   guess="pass", complete=bool(r.same), p=float(r.p_real), clip=name, clip_from=got[0], clip_to=got[1]))
 
     # each team's kit as the footage shows it: sample photos of its most-seen players and the shirt colour
     team_photos, kit = {}, {}
@@ -210,8 +235,11 @@ def build(res, video, max_clips=150, log=print, lineup=None, video_start=None):
     man = dict(version=2, id=f"{video.stem}:{len(tracks)}:{len(evr)}", names=teams.get("names") or {"A": "Team A", "B": "Team B"},
                colours=teams.get("colours") or {"A": kit.get("A", "#2f6fdf"), "B": kit.get("B", "#e0602f")},
                kit=kit, team_photos=team_photos,
-               chains=[dict(id=int(c), crops=crops.get(c, [])) for c in keep_chains],
+               chains=[dict(id=int(c), player=int(who.get(c, c)), crops=crops.get(c, [])) for c in keep_chains],
+               missed=missed,
                tracks=tracks, events=evr, track_stats=recs(st), physical=recs(ph))
+    if (res / "status.json").exists():
+        man["health"] = json.loads((res / "status.json").read_text())
     if video_start:  # the check video starts here (a run with a start time): the Tagger plays events at t - video_start
         man["video_start"] = round(float(video_start), 2)
     from dsv import lineup as _lineup

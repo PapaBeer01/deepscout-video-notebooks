@@ -50,7 +50,7 @@ def _side_votes(o):
     return pd.DataFrame(rows, columns=["t", "s"])
 
 
-def _kickoffs(o):
+def _kickoffs(o, strays=None):
     """Frames where the two teams stand in opposite halves (kick-off shape). Returns t (s), side 'L' (A on left)."""
     out = []
     for fr, g in o.groupby("frame", sort=True):
@@ -62,7 +62,7 @@ def _kickoffs(o):
         wl = int((a >= 53.5).sum() + (b <= 51.5).sum())
         wr = int((a <= 51.5).sum() + (b >= 53.5).sum())
         n = len(a) + len(b)
-        if min(wl, wr) <= (1 if n >= 14 else 0):
+        if min(wl, wr) <= ((1 if n >= 14 else 0) if strays is None else strays) and wl != wr:
             out.append((g.time_s.iloc[0], "L" if wl < wr else "R"))
     return pd.DataFrame(out, columns=["t", "side"])
 
@@ -117,7 +117,14 @@ def find_halves(pos, extras, log=print):
     if k1 is None:
         k1c = k[(k.side == side1) & (k.n >= 2) & (k.t < k2 - 20 * 60)]
         k1 = float(k1c.t.min()) if len(k1c) else float(pos.time_s.min())
-    end = float(gt.t.max()) if len(gt) else float(pos.time_s.max())
+    # the end of the match: the last minute in which the clock is on screen again and again. One stray "clock" box
+    # (a board, a banner) used to end the match right there. The players' own last minute is the other witness.
+    end = float(pos.time_s.max())
+    if len(gt):
+        per = gt.groupby((gt.t // 60).astype(int)).size()
+        on = [m for m in per.index if per[m] >= 10]
+        if len(on) >= 10 and max(on) * 60 > max(k1 + 20 * 60, 0.6 * end):
+            end = float(gt.t[gt.t < (max(on) + 1) * 60].max())
     if not two_halves:
         end = k2 - 1
     # half-time: the first half ends before the break, not at the second-half kick-off. The break is the
@@ -154,6 +161,33 @@ def find_halves(pos, extras, log=print):
     return dict(k1=k1, h1_end=h1_end, k2=k2, end=end, h1_left=h1_left, restarts=restarts)
 
 
+def soft_restarts(pos, ps, H, log=print):
+    """Kick-offs after a goal that the strict shape test misses because some players carry the wrong team. Up to 3 may
+    stand in the wrong half when TWO other clues agree: the ball lies near the centre spot at that moment, and it
+    was in a goal mouth 15-150 s before. Adds them to H["restarts"]; H["restart_clues"] says what each one rests on."""
+    clues = {r: ["both teams in their own halves"] for r in H.get("restarts", [])}
+    o = pos[pos.team.isin(["A", "B"]) & (pos.role == "player") & pos.x_m.between(0, L) & pos.y_m.between(0, W)]
+    side1 = "L" if H["h1_left"] == "A" else "R"
+    k = _clusters(_kickoffs(o, strays=3))
+    t, bx, by = ps.time_s.values, ps.ball_x_m.values, ps.ball_y_m.values
+    centre = np.hypot(bx - L / 2, by - W / 2)
+    mouth = (np.minimum(np.abs(bx), np.abs(bx - L)) < 6) & (np.abs(by - W / 2) < 9)
+    for c in k[k.n >= 10].itertuples():  # ~2 s in shape: a passing moment of open play is shorter
+        half1 = c.t < H["k2"]
+        if not ((H["k1"] + 60 < c.t < H.get("h1_end", H["k2"]) - 60) or (H["k2"] + 60 < c.t < H["end"])):
+            continue
+        if c.side != (side1 if half1 else ("R" if side1 == "L" else "L")) or any(abs(c.t - r) < 90 for r in clues):
+            continue
+        near = (t > c.t - 2) & (t < c.t + 8)
+        before = (t > c.t - 150) & (t < c.t - 15)
+        if (centre[near] < 4).sum() >= 4 and np.nanmin(centre[near]) < 1.2 and mouth[before].sum() >= 3:
+            clues[round(float(c.t), 1)] = ["most players in their own halves", "ball on the centre spot", "ball in a goal mouth before"]
+            log(f"possible goal (several clues): restart at video {c.t / 60:.1f} min")
+    H["restarts"] = sorted(clues)
+    H["restart_clues"] = {str(k): v for k, v in sorted(clues.items())}
+    return H
+
+
 def find_goals(ps, H, log=print):
     """Possible goals: a restart from the centre spot inside a half, with the ball close to a goal mouth
     15-150 s before it. The team that kicks off conceded. Confirm with the scoreboard."""
@@ -164,15 +198,18 @@ def find_goals(ps, H, log=print):
         # the team that kicks off conceded: the team on the ball for most of the first seconds of the restart
         # (not the very first frame, which is often the opponent standing nearest the spot)
         ko = ps[ps.time_s.between(r - 1, r + 6)].team_in_possession.dropna()
-        if len(ko):
-            scorer = "B" if ko.mode()[0] == "A" else "A"
-        else:  # no possession data: the team attacking the goal mouth the ball was by just before
-            mouth = lambda gx: int((((w.ball_x_m - gx).abs() < 8) & (w.ball_y_m - W / 2).abs().lt(14)).sum())
-            nl, nr = mouth(0.0), mouth(L)
-            if max(nl, nr) < 10:
-                continue
+        by_ko = None if not len(ko) else ("B" if ko.mode()[0] == "A" else "A")
+        # better witness: the goal the ball was last in before the restart. Whoever attacks that goal scored
+        # (an own goal too). The kick-off team is only asked when the ball was not seen in either goal mouth
+        inl, inr = [w.time_s[((w.ball_x_m - gx).abs() < 3) & ((w.ball_y_m - W / 2).abs() < 6)] for gx in (0.0, L)]
+        tl, tr = inl.max() if len(inl) >= 2 else -1, inr.max() if len(inr) >= 2 else -1
+        if max(tl, tr) > 0:
             a_right = bool(_attack_right(np.array(["A"]), np.array([half]), H)[0])
-            scorer = "A" if (nr > nl) == a_right else "B"
+            scorer = "A" if (tr > tl) == a_right else "B"
+        elif by_ko:
+            scorer = by_ko
+        else:
+            continue
         right = bool(_attack_right(np.array([scorer]), np.array([half]), H)[0])
         gx = L if right else 0.0
         near = w[((w.ball_x_m - gx).abs() < 8) & (w.ball_y_m - W / 2).abs().lt(14)]
@@ -185,7 +222,7 @@ def find_goals(ps, H, log=print):
         mm = float(_match_min(np.array([g.time_s]), np.array([half]), H)[0])
         out.append(dict(minute=int(mm) + 1, team=scorer, video_s=round(float(g.time_s), 1), half=half,
                         shot_x=round(float(sx), 1), shot_y=round(float(sy), 1), goal_side="right" if right else "left",
-                        confirmed=False))
+                        clues_agree=bool(by_ko == scorer), confirmed=False))
         log(f"possible goal: {NAME[scorer]} {int(mm) + 1}' (video {g.time_s / 60:.1f} min)")
     return out
 
@@ -243,7 +280,7 @@ def run(res, H=None, log=print, names=None, colours=None):
     off = ~(ps.ball_x_m.between(-3, L + 3) & ps.ball_y_m.between(-3, W + 3))
     ps.loc[off, ["ball_x_m", "ball_y_m"]] = np.nan
     if H is None:
-        H = find_halves(pos, ex, log)
+        H = soft_restarts(pos, ps, find_halves(pos, ex, log), log)
     (res / "halves.json").write_text(json.dumps(H, indent=1))
 
     # ---- goalkeepers: in the file their team came from one side vote for the whole match; redo per half ----

@@ -171,7 +171,10 @@ def pass2(S, out, cfg, log=print):
         tlen = defaultdict(int)
         for r in S["rows"]:
             tlen[r[3]] += 1
-    teams, colours = assign_teams(S["feats"], tlen)
+    # the shirt colour sampled along the WHOLE track decides the team, not only its first 5 seconds
+    whole = {t: [f for _, f in ff] for t, ff in S.get("featf", {}).items() if len(ff) >= 4}
+    S["feats"].update({t: fs for t, fs in whole.items() if len(fs) * 3 > len(S["feats"].get(t, []))})
+    teams, colours = assign_teams(S["feats"], tlen, kits=cfg.extra.get("kits"))
     role = {t: max(r.items(), key=lambda kv: kv[1])[0] for t, r in S.get("roles", {}).items()}
     for t, r in role.items():
         if r == "referee":  # the model says referee: never count him for a team

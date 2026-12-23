@@ -41,7 +41,17 @@ def shirt_feature(frame, box, cfg, ref=None):
     return np.median(lab, axis=0)
 
 
-def assign_teams(track_feats, track_len):
+def kit_lab(hexes):
+    """'#75aadb,#00843d' -> two Lab colours (the kits you confirmed before the run)."""
+    out = []
+    for h in hexes.split(","):
+        h = h.strip().lstrip("#")
+        rgb = [int(h[i:i + 2], 16) for i in (0, 2, 4)]
+        out.append(cv2.cvtColor(np.uint8([[rgb[::-1]]]), cv2.COLOR_BGR2LAB)[0, 0].astype(np.float32))
+    return out
+
+
+def assign_teams(track_feats, track_len, kits=None):
     """track_feats: {tid: [Lab feature,...]}. Returns ({tid: 'A'|'B'|'other'}, {'A': bgr, 'B': bgr, 'other': bgr}).
 
     Tracklet colours are clustered into 4 groups; the two groups covering the most player-frames are
@@ -58,6 +68,11 @@ def assign_teams(track_feats, track_len):
     mass = np.bincount(km.labels_, weights=w, minlength=k)
     order = np.argsort(-mass)
     a, b = order[0], order[1]
+    if kits:  # you told us the kits: take the colour group nearest to each, so a third colour can't become a team.
+        # Brightness counts half: sun and shade change it far more than the kit's own hue
+        w3 = np.array([0.5, 1, 1])
+        D = np.array([[np.linalg.norm((c - q) * w3) for c in km.cluster_centers_] for q in kit_lab(kits)])
+        a, b = min(((i, j) for i in range(k) for j in range(k) if i != j), key=lambda ij: D[0, ij[0]] + D[1, ij[1]])
     ca, cb = km.cluster_centers_[a], km.cluster_centers_[b]
     gap = np.linalg.norm(ca - cb)
     out = {}

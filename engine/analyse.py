@@ -47,6 +47,10 @@ def main():
                     help="Stage 2 by following the camera and snapping to the pitch lines, from seed points (JSON)")
     ap.add_argument("--pitch-every", type=float, default=2.0, help="seconds between pitch model runs")
     ap.add_argument("--ball-model", default=None, help="dedicated ball detector weights (.pt): stronger ball finding")
+    ap.add_argument("--ball-tile", type=int, default=0, help="run the ball model on tiles of this size at full resolution (640); 0 = whole frame, shrunk")
+    ap.add_argument("--ball-every", type=int, default=1, help="run the ball model on every n-th analysed frame (2 halves its cost)")
+    ap.add_argument("--kits", default=None, help="the two shirt colours, e.g. \"#75aadb,#00843d\" (team A, team B): stops a third colour becoming a team")
+    ap.add_argument("--events", choices=["touch", "nearest"], default="touch", help="touch = who touched the ball; nearest = the older rules")
     ap.add_argument("--det-fps", type=float, default=None)
     ap.add_argument("--imgsz", type=int, default=None)
     ap.add_argument("--tiles", type=int, default=None)
@@ -69,7 +73,8 @@ def main():
     print(f"{video.name}: mode={cfg.mode} det_fps={cfg.det_fps} ball_fps={cfg.ball_fps} imgsz={cfg.imgsz} tiles={cfg.tiles}")
     if a.ball_model:
         from dsv import ball_model
-        ball_model.install(a.ball_model)
+        ball_model.install(a.ball_model, tile=a.ball_tile, every=a.ball_every)
+    cfg.extra["kits"] = a.kits
     S = pass1(video, out, cfg, a.start, a.end)
     teams, colours, path = pass2(S, out, cfg)
     if a.pitch_model or a.pitch_points or a.pitch_yolo or a.pitch_track:
@@ -80,29 +85,22 @@ def main():
         cfg.extra.update(pitch_model=a.pitch_model, pitch_points=a.pitch_points, pitch_yolo=a.pitch_yolo, pitch_track=a.pitch_track,
                          pitch_every_s=a.pitch_every)
         R = stage2.run(video, S, teams, colours, path, out, cfg)
-        try:  # distance, speed zones, sprints, top speed
-            from dsv import physical
-            physical.run(out)
-        except Exception as e:
-            print(f"physical stats skipped: {e}")
+        from dsv import creative, events, health, identity, physical, review_pack, stage3, verify
+        hl = health.Health(out)  # every step is written down in status.json: a failure is shown, never hidden
+        hl.step("Distance and speed", lambda: physical.run(out))
+        hl.step("Tracking checks", hl.tracking)
         if (S["range"][1] - S["range"][0]) / S["fps"] > 30 * 60:  # full matches: halves, tilt, report
-            try:
-                from dsv import stage3
-                stage3.run(out)
-            except Exception as e:  # never lose a long run over the report
-                print(f"stage 3 skipped: {e}")
-        if (out / "halves.json").exists():  # events, xG/xT/creative stats, review pack for the tagger
-            try:
-                from dsv import events, creative
-                events.detect(out)
-                creative.run(out)
-            except Exception as e:
-                print(f"events skipped: {e}")
-            try:
-                from dsv import review_pack
-                review_pack.build(out, video, lineup=a.lineup, video_start=S["range"][0] / S["fps"])
-            except Exception as e:
-                print(f"review pack skipped: {e}")
+            hl.step("Halves, goals, report", lambda: stage3.run(out))
+        if (S["range"][1] - S["range"][0]) / S["fps"] > 30 * 60 or (out / "halves.json").exists():
+            H = ["halves.json"]
+            hl.step("Who is who", lambda: identity.build(out), H)
+            hl.step("Events", lambda: events.detect(out, mode=a.events), H)
+            hl.step("Verify events", lambda: verify.run(out), H + ["events.csv"])
+            hl.step("xG, xT and creative stats", lambda: creative.run(out), H + ["events.csv"])
+            hl.step("Event checks", hl.events, H + ["events.csv"])
+            hl.finish()
+            hl.step("Review pack", lambda: review_pack.build(out, video, lineup=a.lineup, video_start=S["range"][0] / S["fps"]), H)
+        hl.finish()
         if not a.no_video:
             stage2.render(video, S, R, colours, path, out)
     elif not a.no_video:
