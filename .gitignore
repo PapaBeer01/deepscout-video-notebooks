@@ -1,3 +1,5 @@
 __pycache__/
 *.pyc
 engine/*.pt
+*.jks
+*.apk
