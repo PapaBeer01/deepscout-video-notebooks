@@ -92,7 +92,7 @@ th{position:sticky;top:0;background:#09100d;color:var(--mute);font-weight:500;cu
 #dlg{position:fixed;inset:0;background:#000a;display:grid;place-items:center;z-index:20}#dlg[hidden]{display:none}
 #dlg .box{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:20px;width:min(420px,92vw)}
 #dlg label{display:block;margin:10px 0 4px;color:var(--mute);font-size:14px}#dlg input{width:100%}
-.what{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-top:10px}.what .btn{min-height:48px;padding:8px 6px;line-height:1.2}.what .btn.on{border-color:var(--acc);background:var(--acc2)}.btn.goalb{border-color:var(--warn);color:var(--warn);width:100%;min-height:48px;margin-top:10px}.btn.goalb.on{background:var(--warn);color:#2a1d00;font-weight:650}
+.what{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-top:10px}.what.two{grid-template-columns:1fr 1fr}.what .btn{min-height:48px;padding:8px 6px;line-height:1.2}.what .btn.on{border-color:var(--acc);background:var(--acc2)}.btn.goalb{border-color:var(--warn);color:var(--warn);width:100%;min-height:48px;margin-top:10px}.btn.goalb.on{background:var(--warn);color:#2a1d00;font-weight:650}
 .toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#0a110e;border:1px solid var(--acc);border-radius:10px;padding:10px 16px;z-index:30}
 @media(max-width:640px){
 header{gap:4px;padding:6px 8px}header b{font-size:14px;margin-right:4px}header .sp{display:none}#match{display:none}
@@ -836,16 +836,18 @@ function renderPlayers() {
 /* ---------- what really happened: one set of answers for every clip ---------- */
 const WHAT = [["pass_ok", "Pass, reached him", { type: "pass", outcome: "complete", cross: false }], ["pass_no", "Pass, didn't reach", { type: "pass", outcome: "intercepted", cross: false }],
   ["cross_ok", "Cross, reached him", { type: "pass", outcome: "complete", cross: true }], ["cross_no", "Cross, didn't reach", { type: "pass", outcome: "intercepted", cross: true }],
-  ["shot", "Shot", { type: "shot" }], ["duel", "Tackle or duel", { type: "tackle/duel won" }], ["int", "Interception", { type: "interception" }], ["rec", "Won a loose ball", { type: "recovery" }],
+  ["shot", "Shot", { type: "shot" }], ["duel", "Tackle or duel", { type: "tackle/duel won" }], ["int", "Interception", { type: "interception" }], ["rec", "Recovered the ball", { type: "recovery" }], ["disp", "Lost the ball (dispossessed)", { type: "dispossessed" }],
   ["dribble", "Dribble past a man", { type: "dribble" }], ["clear", "Clearance", { type: "clearance" }], ["carry", "Run with the ball", { type: "progressive carry" }], ["save", "Save or block", { type: "save/block" }],
   ["throw", "Throw-in", { type: "throw-in" }], ["corner", "Corner", { type: "corner" }], ["foul", "Foul", { type: "foul" }], ["offside", "Offside", { type: "offside" }]];
 const whatOf = k => (WHAT.find(w => w[0] === k) || [])[2];
 const whatName = k => k === "none" ? "Nothing there" : k === "unsure" ? "Not sure" : (WHAT.find(w => w[0] === k) || [])[1] || "";
 const goalNear = (t, team) => goals().some(g => S.goals[g.eid] !== "no" && Math.abs(g.t - t) < 15 && (!team || g.team === team)) || (S.addGoals || []).some(g => Math.abs(g.t - t) < 15 && (!team || g.team === team));
-function whatBox(key, auto) {  // auto = the program already calls this a goal
-  const a = S.ans?.[key] || {};
+function whatBox(key, auto, team) {  // auto = the program already calls this a goal
+  const a = S.ans?.[key] || {}, tm = a.team || team;
   return `${auto ? "" : `<button class="btn goalb ${a.goal ? "on" : ""}">${a.goal ? "⚽ Goal added. Tap to take it off" : "⚽ A goal was scored here"}</button>`}
-    <p class="small mute" style="margin:10px 0 0">${a.goal ? "Now say what the marked player did:" : "What did the marked player do?"}</p>
+    <p class="small mute" style="margin:12px 0 0">Which team did it?</p>
+    <div class="what two">${["A", "B"].map(t => `<button class="btn ${t === tm ? "on" : ""}" data-tm="${t}" aria-pressed="${t === tm}"><span class="chip" style="background:${esc(tc(t))}"></span>${esc(tn(t))}</button>`).join("")}</div>
+    <p class="small mute" style="margin:12px 0 0">${a.goal ? "Now say what that team's player did:" : "What did that team's player do?"}</p>
     <div class="what">${WHAT.map(([k, h]) => `<button class="btn ${a.what === k ? "on" : ""}" data-w="${k}">${h}</button>`).join("")}</div>`;
 }
 function wireWhat(el, key, t, team, xg, pick) {
@@ -853,28 +855,37 @@ function wireWhat(el, key, t, team, xg, pick) {
   if (g) g.onclick = async () => {
     if (S.ans?.[key]?.goal) { S.addGoals = (S.addGoals || []).filter(x => x.src !== key); delete S.ans[key].goal; save(); render(); return toast("Goal taken off"); }
     el.querySelector("video")?.pause();
-    const v = await goalDialog(t, team); if (!v) return;
+    const v = await goalDialog(t, tm); if (!v) return;
     UNDO = JSON.stringify(S);
     const dup = goalNear(v.t, v.team);
     if (!dup) S.addGoals = (S.addGoals || []).concat(Object.assign(v, { src: key, xg })).sort((p, q) => p.t - q.t);
     (S.ans ||= {})[key] = Object.assign(S.ans?.[key] || {}, { goal: dup ? "same" : true, at: Date.now() });
     save(); render(); toast(dup ? "That goal was already counted" : "Goal added. Now say what the marked player did"); };
-  el.querySelectorAll("[data-w]").forEach(b => b.onclick = () => pick(b.dataset.w));
+  let tm = S.ans?.[key]?.team || team;
+  el.querySelectorAll("[data-tm]").forEach(b => b.onclick = () => { tm = b.dataset.tm;
+    el.querySelectorAll("[data-tm]").forEach(x => { x.classList.toggle("on", x === b); x.setAttribute("aria-pressed", x === b); }); });
+  el.querySelectorAll("[data-w]").forEach(b => b.onclick = () => pick(b.dataset.w, tm));
 }
-function answer(key, what) { UNDO = JSON.stringify(S); (S.ans ||= {})[key] = Object.assign(S.ans?.[key] || {}, { what, at: Date.now() }); }
-function answerEvent(e, what) {  // an event the program found: your answer corrects it
-  const key = "e" + e.eid, w = whatOf(what), was = S.evFix[e.eid] || {}; answer(key, what);
+function answer(key, what, team) { UNDO = JSON.stringify(S); (S.ans ||= {})[key] = Object.assign(S.ans?.[key] || {}, { what, team, at: Date.now() });
+  S.addEvents = (S.addEvents || []).filter(a => a.src !== key && a.src !== key + "+"); }  // answering again replaces the old answer
+function otherSide(key, what, team, t, track) {  // losing the ball has a winner too: the other team recovered it
+  if (what !== "disp") return; const o = otherTeam(team);
+  S.addEvents = S.addEvents.concat({ t, team: o, type: "recovery", player: onTeam(playerAt(track, t), o), src: key + "+" }).sort((p, q) => p.t - q.t); }
+function answerEvent(e, what, team = e.team) {  // an event the program found: your answer corrects it
+  const key = "e" + e.eid, w = whatOf(what), was = S.evFix[e.eid] || {}; answer(key, what, team);
   if (e.type === "shot" && e.outcome === "goal") S.goals[e.eid] = "no";
   if (what === "unsure") { S.evFix[e.eid] = Object.assign({}, was, { ok: undefined, unsure: 1 }); save(); return; }
   if (!w) S.evFix[e.eid] = Object.assign({}, was, { ok: false, unsure: undefined });
-  else S.evFix[e.eid] = Object.assign({}, was, { ok: true, unsure: undefined, type: w.type === e.type ? undefined : w.type, outcome: w.outcome, cross: w.cross });
-  save();
+  else S.evFix[e.eid] = Object.assign({}, was, { ok: true, unsure: undefined, type: w.type === e.type ? undefined : w.type, outcome: w.outcome, cross: w.cross,
+    team: team === e.team ? undefined : team, player: was.player && S.players[was.player]?.team === team ? was.player : undefined });
+  otherSide(key, what, team, e.t, e.to_track); save();
 }
-function answerMissed(m, what) {  // a moment the rules threw away: your answer adds it (or leaves it out)
-  const key = "m" + m.cid, w = whatOf(what); answer(key, what);
-  S.addEvents = (S.addEvents || []).filter(a => a.src !== key && !(a.src == null && a.type === "pass" && a.team === m.team && Math.abs(a.t - m.t) < 0.06));  // answering again replaces the old answer
+function answerMissed(m, what, team = m.team) {  // a moment the rules threw away: your answer adds it (or leaves it out)
+  const key = "m" + m.cid, w = whatOf(what); answer(key, what, team);
+  S.addEvents = S.addEvents.filter(a => !(a.src == null && a.type === "pass" && a.team === m.team && Math.abs(a.t - m.t) < 0.06));  // the first version of the app left no mark on its answers
   (S.missed ||= {})[m.cid] = what === "none" || what === "unsure" ? what : w.type;
-  if (w && !(w.type === "shot" && S.ans[key].goal)) S.addEvents = S.addEvents.concat({ t: m.t, team: m.team, player: onTeam(playerAt(m.track, m.t), m.team), src: key, ...w }).sort((p, q) => p.t - q.t);
+  if (w && !(w.type === "shot" && S.ans[key].goal)) S.addEvents = S.addEvents.concat({ t: m.t, team, player: onTeam(playerAt(m.track, m.t), team) || onTeam(playerAt(m.to_track, m.t), team), src: key, ...w }).sort((p, q) => p.t - q.t);
+  otherSide(key, what, team, m.t, m.to_track);
   save();
 }
 const evTabs = () => `<option value="todo">Not checked yet</option><option value="goals">Goals</option>${(M.missed || []).length ? '<option value="missed">Did we miss these?</option><option value="mdone">Answered: missed moments</option>' : ""}<option value="done">Answered: clips</option><option value="all">All clips</option>`;
@@ -923,7 +934,7 @@ function swapDuel(e, fx) {  // the other side won it: winner and loser trade pla
   fx.team = other === e.team ? undefined : other; fx.player = l || undefined; fx.loser = w || undefined;
   if (!fx.player) delete fx.player; if (!fx.loser) delete fx.loser;
 }
-const TYPES = ["pass", "shot", "tackle/duel won", "interception", "recovery", "progressive carry", "save/block", "throw-in", "corner", "clearance", "foul", "dribble", "offside"];
+const TYPES = ["pass", "shot", "tackle/duel won", "interception", "recovery", "progressive carry", "save/block", "throw-in", "corner", "clearance", "foul", "dribble", "offside", "dispossessed"];
 function crossList() {  // crossings of two named team-mates with an action soon after, not yet checked
   const X = MP?.cross || [];
   return X.filter(x => !S.crossOk?.[x.key] && !(S.swaps || []).some(s => s.key === x.key))
@@ -971,13 +982,13 @@ function renderMissed() {
   ${done ? "" : phoneBar(nL)}
   ${L.map(m => { const k = "m" + m.cid, a = S.ans?.[k], old = S.missed?.[m.cid];
     return `<div class="ev" data-m="${m.cid}"><video data-src="${esc("clips/" + m.clip)}" controls muted playsinline preload="${done ? "none" : "metadata"}"></video>
-    <div><div><span class="tag" style="background:${esc(tc(m.team))};color:#000">${esc(tn(m.team))}</span><span class="tag">${mmss(m.t)}</span>${done ? `<span class="tag">You said: ${esc(whatName(a?.what) || (old === "none" ? "Nothing there" : old))}${a?.goal ? " + goal" : ""}</span>` : ""}</div>
+    <div><div><span class="tag" style="background:${esc(tc(m.team))};color:#000">${esc(tn(m.team))}</span><span class="tag">${mmss(m.t)}</span>${done ? `<span class="tag">You said: ${esc((a?.team ? tn(a.team) + ", " : "") + whatName(a?.what) || (old === "none" ? "Nothing there" : old))}${a?.goal ? " + goal" : ""}</span>` : ""}</div>
       <div class="who" style="margin:4px 0">${esc(trackName(m.track) + " → " + trackName(m.to_track))}</div>
       <div class="row" style="margin:10px 0 0"><button class="btn no mn">✗ Nothing there</button><button class="btn mu">Not sure</button></div>
-      ${whatBox(k)}</div></div>`; }).join("") || '<p class="mute">Nothing left here.</p>'}`;
+      ${whatBox(k, false, m.team)}</div></div>`; }).join("") || '<p class="mute">Nothing left here.</p>'}`;
   wirePhone(!done && L[0] ? "m" + L[0].cid : null); fillMedia(); $("#fev").value = F.ev; $("#fev").onchange = e => { F.ev = e.target.value; render(); };
   $("#app").querySelectorAll("[data-m]").forEach(el => { const m = M.missed.find(x => String(x.cid) === el.dataset.m);
-    const ans = v => { answerMissed(m, v); if (PHONE.matches || done) render(); else { el.remove(); navBadges(); } if (done) toast("Answer changed"); };
+    const ans = (v, tm) => { answerMissed(m, v, tm); if (PHONE.matches || done) render(); else { el.remove(); navBadges(); } if (done) toast("Answer changed"); };
     wireWhat(el, "m" + m.cid, m.t + 1, m.team, undefined, ans);
     el.querySelector(".mn").onclick = () => ans("none"); el.querySelector(".mu").onclick = () => ans("unsure"); });
 }
@@ -1006,7 +1017,7 @@ function renderReview() {
         <div class="mute small">${e.status ? (e.status === "confirmed" ? "Verified" : "Needs your eyes") + (e.why ? ": " + esc(e.why) : "") + "<br>" : ""}${e.status && e.conf_players == null ? "" : `Program's confidence ${Math.round((e.conf || 0) * 100)}%${e.conf_players != null ? `, right players ${Math.round(e.conf_players * 100)}%` : ""} · `} clip runs ${clipWin(e)[0]} s before to ${clipWin(e)[1]} s after the tag</div>
         <div class="row" style="margin:12px 0 0"><button class="btn go ok">✓ ${isGoal ? "Goal confirmed" : "Correct"}</button><button class="btn no x">✗ ${isGoal ? "Not a goal" : "Not an event"}</button>
           <button class="btn us">Not sure</button></div>
-          <details class="fix" ${S.ans?.["e" + e.eid]?.goal ? "open" : ""}><summary class="btn" style="margin-top:4px;display:block;text-align:center;min-height:48px;line-height:30px">It was something else, or a goal</summary>${whatBox("e" + e.eid, isGoal)}</details>
+          <details class="fix" ${S.ans?.["e" + e.eid]?.goal ? "open" : ""}><summary class="btn" style="margin-top:4px;display:block;text-align:center;min-height:48px;line-height:30px">Something else, the other team, or a goal</summary>${whatBox("e" + e.eid, isGoal, f.team || e.team)}</details>
         <div class="row" style="margin:12px 0 0"><select class="pl" aria-label="${duel ? "Who won the ball" : isGoal ? "Scorer" : "Player"}">${bothTeamsOpts(f.player, (duel ? "Won by" : isGoal ? "Scorer" : "Player") + ": as detected")}</select>
           ${duel ? `<select class="ls" aria-label="Who lost the ball">${bothTeamsOpts(f.loser, "Lost by: as detected")}</select><button class="btn sw">⇄ Other side won it</button>
           ${type === "tackle/duel won" ? `<select class="kd" aria-label="Kind of duel"><option value="">Kind of duel?</option>${KINDS.map(k => `<option ${k === kindOf(e, f) ? "selected" : ""}>${k}</option>`).join("")}</select>` : ""}` : ""}</div>
@@ -1015,10 +1026,10 @@ function renderReview() {
   $("#fev").value = F.ev; $("#fev").onchange = e => { F.ev = e.target.value; render(); };
   $("#app").querySelectorAll(".ev").forEach(el => { const id = el.dataset.e, fx = () => (S.evFix[id] ||= {});
     const goal = goals().some(g => String(g.eid) === id);
-    const mark = (ok, plain) => { const f0 = fx(); f0.ok = ok; delete f0.unsure; if (plain) { delete f0.type; delete f0.outcome; delete f0.cross; if (S.ans?.["e" + id]) delete S.ans["e" + id].what; (S.ans ||= {})["e" + id] = Object.assign(S.ans["e" + id] || {}, { at: Date.now() }); } if (goal) S.goals[id] = ok ? "yes" : "no"; save(); if (PHONE.matches && next) return render(); el.classList.toggle("ok", ok); el.classList.toggle("bad", !ok); };
+    const mark = (ok, plain) => { const f0 = fx(); f0.ok = ok; delete f0.unsure; if (plain) { delete f0.type; delete f0.outcome; delete f0.cross; S.addEvents = (S.addEvents || []).filter(a => a.src !== "e" + id && a.src !== "e" + id + "+"); if (S.ans?.["e" + id]?.what) delete f0.team; if (S.ans?.["e" + id]) delete S.ans["e" + id].what; (S.ans ||= {})["e" + id] = Object.assign(S.ans["e" + id] || {}, { at: Date.now() }); } if (goal) S.goals[id] = ok ? "yes" : "no"; save(); if (PHONE.matches && next) return render(); el.classList.toggle("ok", ok); el.classList.toggle("bad", !ok); };
     let next = false; el.querySelector(".ok").onclick = () => { UNDO = JSON.stringify(S); next = true; mark(true, 1); if (done) render(); }; el.querySelector(".x").onclick = () => { UNDO = JSON.stringify(S); next = true; mark(false, 1); if (done) render(); };
     const ev = M.events.find(x => String(x.eid) === id);
-    const put = v => { answerEvent(ev, v); if (PHONE.matches || done) render(); else { el.classList.toggle("ok", v !== "none" && v !== "unsure"); render(); } if (done) toast("Answer changed"); };
+    const put = (v, tm) => { answerEvent(ev, v, tm); if (PHONE.matches || done) render(); else { el.classList.toggle("ok", v !== "none" && v !== "unsure"); render(); } if (done) toast("Answer changed"); };
     wireWhat(el, "e" + id, ev.t + 0.5, ev.team, ev.xg, put); el.querySelector(".us").onclick = () => put("unsure");
     const redraw = () => { const f = S.evFix[id] || {}, t = f.team || ev.team, tag = el.querySelector(".tm");
       el.querySelector(".who").textContent = clipWho(ev, f, f.type || ev.type); if (tag) { tag.textContent = tn(t); tag.style.background = tc(t); } };
@@ -1145,7 +1156,7 @@ const COLS = [["minutes", "Min"], ["distance_km", "Dist km"], ["top_speed_kmh", 
   ["forward", "Fwd"], ["sideways", "Side"], ["back", "Back"], ["long", "Long"], ["through_balls", "Through"], ["crosses", "Cross"], ["crosses_ok", "Cross ✓"],
   ["key_passes", "Key P"], ["assists", "Ast"], ["xa", "xA"], ["sca", "SCA"], ["gca", "GCA"], ["xt_added", "xT+"],
   ["progressive_carries", "Prog C"], ["carries_box", "C→box"], ["shots", "Shots"], ["goals", "Goals"], ["xg", "xG"],
-  ["tackles", "Tackles"], ["ground_duels", "Ground duels"], ["aerial_duels", "Aerial duels"], ["duels_lost", "Duels lost"], ["interceptions", "Int"], ["recoveries", "Recov"], ["pressures", "Press"], ["saves_blocks", "Saves/blk"], ["offsides", "Offside"]];
+  ["tackles", "Tackles"], ["ground_duels", "Ground duels"], ["aerial_duels", "Aerial duels"], ["duels_lost", "Duels lost"], ["dispossessed", "Dispossessed"], ["interceptions", "Int"], ["recoveries", "Recov"], ["pressures", "Press"], ["saves_blocks", "Saves/blk"], ["offsides", "Offside"]];
 function eventsFixed() {
   return M.events.map(e => { const f = S.evFix[e.eid] || {}; if (f.ok === false) return null;
     if (S.ans?.["e" + e.eid]?.goal && (f.type || e.type) === "shot") return null;  // you marked this shot as a goal: the goal counts instead
@@ -1169,7 +1180,7 @@ function computeStats() {
     if (e.key_pass) p.key_passes++; if (e.assist) p.assists++; p.xa += +e.xa || 0; if (e.sca) p.sca++; if (e.gca) p.gca++; p.xt_added += +e.xt_added || 0;
     if (ty === "progressive carry") { p.progressive_carries++; if (e.box_entry) p.carries_box++; }
     if (ty === "shot") { p.shots++; if (e.outcome === "goal") p.goals++; p.xg += +e.xg || 0; }
-    if (ty === "tackle/duel won") { const k = e.duel_kind || ""; if (k === "aerial duel") p.aerial_duels++; else if (k === "ground duel" || k.startsWith("contested")) p.ground_duels++; else p.tackles++; } if (ty === "interception") p.interceptions++; if (ty === "recovery") p.recoveries++; if (ty === "save/block") p.saves_blocks++; if (ty === "offside") p.offsides++; }
+    if (ty === "tackle/duel won") { const k = e.duel_kind || ""; if (k === "aerial duel") p.aerial_duels++; else if (k === "ground duel" || k.startsWith("contested")) p.ground_duels++; else p.tackles++; } if (ty === "dispossessed") p.dispossessed++; if (ty === "interception") p.interceptions++; if (ty === "recovery") p.recoveries++; if (ty === "save/block") p.saves_blocks++; if (ty === "offside") p.offsides++; }
   for (const p of Object.values(P)) { p.minutes = +(S.minutes[p.key] || p.seen_s / 60).toFixed(1); p.distance_km = +(p.distance_m / 1000).toFixed(2);
     p.pass_pct = p.passes ? Math.round(p.passes_ok / p.passes * 100) : ""; p.xa = +p.xa.toFixed(2); p.xg = +p.xg.toFixed(2); p.xt_added = +p.xt_added.toFixed(3);
     p.hsr_sprint_m = Math.round(p.hsr_sprint_m); p.top_speed_kmh = +p.top_speed_kmh.toFixed(1); }

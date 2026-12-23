@@ -20,7 +20,7 @@ L, W = 105.0, 68.0
 
 # what each event type in events.csv / the tagger means for the judge
 TYPE_CLASS = {"pass": "pass", "throw-in": "pass", "corner": "pass", "interception": "pass", "recovery": "pass",
-              "tackle/duel won": "duel", "shot": "shot", "save/block": "shot", "none": "none"}
+              "tackle/duel won": "duel", "dispossessed": "duel", "shot": "shot", "save/block": "shot", "none": "none"}
 
 
 def matrix(rows, med=None):
