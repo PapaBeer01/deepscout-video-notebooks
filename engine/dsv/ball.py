@@ -155,6 +155,20 @@ def solve_path(frames, cfg):
     return res
 
 
+def count_skipped_as_seen(path, every):
+    """The ball model only looks at every `every`-th frame. A frame it skipped on purpose, between two sightings, is
+    not a hidden ball: it used to be written down as "filled", which halved "ball seen" and with it the verifier's trust."""
+    if every <= 1:
+        return path
+    seen = [i for i, p in enumerate(path) if p and p[2] == "seen"]
+    for a, b in zip(seen, seen[1:]):
+        if 1 < b - a <= every:
+            for i in range(a + 1, b):
+                if path[i]:
+                    path[i] = (path[i][0], path[i][1], "seen")
+    return path
+
+
 def mark_static(frames, window=20, share=0.7):
     """Down-weight candidates that stay at the same spot on the pitch (after removing camera motion).
 

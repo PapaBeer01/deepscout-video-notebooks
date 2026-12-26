@@ -83,7 +83,7 @@ def ball_on_pitch(S, Hs, path, cfg, log=print, edge=1.5):
         fr.append(dict(bf, cands=c))
     if not gone:
         return path
-    new = ballmod.solve_path(fr, cfg)
+    new = ballmod.count_skipped_as_seen(ballmod.solve_path(fr, cfg), cfg.extra.get("ball_every", 1))
     moved = sum(1 for p, q in zip(path, new) if p and (not q or np.hypot(p[0] - q[0], p[1] - q[1]) > 20))
     log(f"ball: {gone} of {n} candidates were outside the pitch (spare balls, staff); the ball's path changed in {moved} of {len(path)} frames")
     return new
@@ -386,6 +386,25 @@ def _poss_box(img, nA, nB, colours, dt):
     put(f"{100 * nB / tot:.0f}%", (bx + bw - 40, by + 13), 0.45, (0, 0, 0), 1)
 
 
+_CODEC = None
+
+
+def _codec(crf):
+    """The graphics card's own H.264 encoder when this ffmpeg can really use it (tried once), else libx264."""
+    global _CODEC
+    if _CODEC is None:
+        import os
+        import subprocess
+        _CODEC = os.environ.get("DSV_CODEC")
+    if _CODEC is None:
+        r = subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=black:s=1920x1080:r=15:d=0.5", "-c:v", "h264_nvenc",
+                            "-f", "null", "-"], capture_output=True)
+        _CODEC = "nvenc" if r.returncode == 0 else "x264"
+    if _CODEC == "nvenc":
+        return ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", str(crf), "-b:v", "0"]
+    return ["-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf)]
+
+
 class _H264Writer:
     """Frames straight to ffmpeg's H.264 (sharp, plays everywhere). OpenCV's mp4v was blurry and
     then had to be re-encoded, losing quality twice. Falls back to mp4v if ffmpeg is missing."""
@@ -395,8 +414,7 @@ class _H264Writer:
         if shutil.which("ffmpeg"):
             w, h = size
             self.p = subprocess.Popen(["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24",
-                                       "-s", f"{w}x{h}", "-r", f"{fps:.3f}", "-i", "-", "-c:v", "libx264", "-preset", "veryfast",
-                                       "-crf", str(crf), "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(path)],
+                                       "-s", f"{w}x{h}", "-r", f"{fps:.3f}", "-i", "-", *_codec(crf), "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(path)],
                                       stdin=subprocess.PIPE)
         else:
             self.vw = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, size)
@@ -410,12 +428,76 @@ class _H264Writer:
     def release(self):
         if self.p:
             self.p.stdin.close()
-            self.p.wait()
+            if self.p.wait():
+                raise RuntimeError("ffmpeg could not write the check video")
         else:
             self.vw.release()
 
 
-def render(video, S, R, colours, path, out, log=print, max_w=1920):
+def _render_part(a):
+    cv2.setNumThreads(1)
+    render(*a[:6], log=lambda *_: None, part=a[6])
+
+
+def render_parallel(video, S, R, colours, path, out, workers, log=print):
+    """The check video in `workers` stretches at once, joined without encoding again."""
+    import multiprocessing as mp
+    import subprocess
+    from concurrent.futures import ProcessPoolExecutor
+    fps, bstep = S["fps"], S["bstep"]
+    f0, f1 = S["range"]
+    f0 -= f0 % bstep
+    nA = nB = 0  # clocks shown on screen, as they stand at the start of each stretch
+    f3 = {"A": 0, "B": 0}
+    cuts = [f0 + (f1 - f0) * i // workers // bstep * bstep for i in range(workers)] + [f1]
+    start = {}
+    for f in range(f0, f1, bstep):
+        if f in cuts:
+            start[f] = (nA, nB, dict(f3))
+        pr = R["poss"].get(f)
+        if pr and pr[4]:
+            nA += pr[4] == "A"
+            nB += pr[4] == "B"
+        _tilt(f3, pr, R["ballm"].get(f), R, f, fps)
+    jobs = []
+    for k, (a, b) in enumerate(zip(cuts, cuts[1:])):
+        lo, hi = a - int(4 * fps), b + int(3 * fps)
+        inn = lambda d: {f: v for f, v in d.items() if lo <= f < hi}
+        s = dict(fps=fps, bstep=bstep, range=(a, b), rows=[r for r in S["rows"] if lo <= r[0] < hi],
+                 ballframes=[dict(f=bf["f"]) for bf in S["ballframes"] if lo <= bf["f"] < hi])
+        pp = [p for bf, p in zip(S["ballframes"], path) if lo <= bf["f"] < hi]
+        r = dict(R, Hs=dict.fromkeys(f for f in R["Hs"] if lo <= f < hi), at=inn(R["at"]), ballm=inn(R["ballm"]), poss=inn(R["poss"]))
+        jobs.append((video, s, r, colours, pp, out, (out / f"check_{k}.mp4", start[a])))
+    import os
+    for attempt in (1, 2):
+        try:
+            with ProcessPoolExecutor(workers, mp_context=mp.get_context("spawn")) as ex:
+                list(ex.map(_render_part, jobs))
+            break
+        except Exception as e:
+            if attempt == 2 or os.environ.get("DSV_CODEC") == "x264":
+                raise
+            log(f"check video: {type(e).__name__}, trying again with the ordinary encoder")
+            os.environ["DSV_CODEC"] = "x264"
+    lst = out / "check_parts.txt"
+    lst.write_text("".join(f"file '{j[6][0].resolve()}'\n" for j in jobs))
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", "-movflags", "+faststart",
+                    str(out / "check_video.mp4")], check=True)
+    for j in jobs:
+        j[6][0].unlink()
+    lst.unlink()
+    log("check video with radar written")
+
+
+def _tilt(f3, pr, bm, R, fi, fps):
+    """Field tilt: counts a frame of possession in the opponents' final third."""
+    if pr and pr[4] in ("A", "B") and bm:
+        lt = R.get("left_at", {}).get(int(fi / fps // 60), R.get("left_team", "A"))
+        if (bm[0] > 2 * L / 3) if pr[4] == lt else (bm[0] < L / 3):
+            f3[pr[4]] += 1
+
+
+def render(video, S, R, colours, path, out, log=print, max_w=1920, part=None):
     """Check video with radar mini-map, possession bar and speed labels."""
     fps, bstep = S["fps"], S["bstep"]
     by_tid = defaultdict(list)
@@ -438,11 +520,25 @@ def render(video, S, R, colours, path, out, log=print, max_w=1920):
     Wd, Hd = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     sc = min(1.0, max_w / Wd)
     sz = (int(Wd * sc) // 2 * 2, int(Hd * sc) // 2 * 2)  # H.264 needs even sizes
-    vw = _H264Writer(out / "check_video.mp4", fps / bstep, sz)
-    nA = nB = 0
-    f3 = {"A": 0, "B": 0}
+    vw = _H264Writer(part[0] if part else out / "check_video.mp4", fps / bstep, sz)
+    nA, nB, f3 = part[1] if part else (0, 0, {"A": 0, "B": 0})
     from collections import deque
     trail, trail_frames = deque(), int(3.0 * fps)  # last 3 s of the ball
+    def follow(fi, bm):
+        # ball trail: only real sightings, and a break wherever the ball would have to jump (a wrong
+        # detection) or was lost for a while: no made-up passes across the pitch
+        if bm and len(bm) > 2 and bm[2] == "seen":
+            if trail and trail[-1] is not None:
+                pf, px, py = trail[-1]
+                gapf = (fi - pf) / bstep
+                if gapf > 4 or np.hypot(bm[0] - px, bm[1] - py) > 3.5 * gapf:  # > ~45 m/s or 0.3 s lost
+                    trail.append(None)
+            trail.append((fi, bm[0], bm[1]))
+        while trail and (trail[0] is None or fi - trail[0][0] > trail_frames):
+            trail.popleft()
+    if part:
+        for f in range(f0 - int(4 * fps) // bstep * bstep, f0, bstep):
+            follow(f, R["ballm"].get(f))
     fi = f0
     while fi < f1:
         if not cap.grab():
@@ -472,27 +568,14 @@ def render(video, S, R, colours, path, out, log=print, max_w=1920):
             cv2.putText(img, lab, (cx - 14, int(y2) + 16), cv2.FONT_HERSHEY_SIMPLEX, 0.45, col, 1, cv2.LINE_AA)
         b = ballpx.get(fi)
         bm = R["ballm"].get(fi)
-        # ball trail: only real sightings, and a break wherever the ball would have to jump (a wrong
-        # detection) or was lost for a while: no made-up passes across the pitch
-        if bm and len(bm) > 2 and bm[2] == "seen":
-            if trail and trail[-1] is not None:
-                pf, px, py = trail[-1]
-                gapf = (fi - pf) / bstep
-                if gapf > 4 or np.hypot(bm[0] - px, bm[1] - py) > 3.5 * gapf:  # > ~45 m/s or 0.3 s lost
-                    trail.append(None)
-            trail.append((fi, bm[0], bm[1]))
-        while trail and (trail[0] is None or fi - trail[0][0] > trail_frames):
-            trail.popleft()
+        follow(fi, bm)
         if b:
             cv2.drawMarker(img, (int(b[0]), int(b[1]) - 12), (0, 255, 0), cv2.MARKER_TRIANGLE_DOWN, 12, 2, cv2.LINE_AA)
         # radar
         pl = [(x, y, team.get(tid, "other"), role.get(tid, "player")) for tid, x, y, _ in R["at"].get(fi, [])
               if role.get(tid) != "off_pitch"]
         lt = R.get("left_at", {}).get(int(fi / fps // 60), R.get("left_team", "A"))
-        if pr and pr[4] in ("A", "B") and bm:  # field tilt: share of possession in the opponents' final third
-            att_right = (pr[4] == lt)  # the team defending the left goal attacks to the right
-            if (bm[0] > 2 * L / 3) if att_right else (bm[0] < L / 3):
-                f3[pr[4]] += 1
+        _tilt(f3, pr, bm, R, fi, fps)
         ft = max(1, f3["A"] + f3["B"])
         rd = radar(base, pl, bm[:2] if bm else None, colours,
                    trail=[None if it is None else (it[1], it[2]) for it in trail], shape=True, left_team=lt,

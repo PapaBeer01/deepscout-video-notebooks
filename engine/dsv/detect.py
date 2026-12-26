@@ -35,6 +35,7 @@ class Detector:
         names = {int(k): str(v).lower() for k, v in self.model.names.items()}
         self.names = names
         self.last_extras = []
+        self.predict_kw = {}  # which graphics card, half precision (set by fast.py)
         self.custom = "player" in names.values()  # our trained model: ball/goalkeeper/player/referee
         if self.custom:
             from .rf_detect import role_of
@@ -55,7 +56,7 @@ class Detector:
         self.last_extras = []  # scoreboard, goalposts, name captions: kept for Stage 3
         for x0, img in crops:
             r = self.model.predict(img, imgsz=cfg.imgsz, conf=min(cfg.conf, 0.1),
-                                   classes=None if self.custom else [PERSON, BALL], verbose=False)[0]
+                                   classes=None if self.custom else [PERSON, BALL], verbose=False, **self.predict_kw)[0]
             if r.boxes is None or len(r.boxes) == 0:
                 continue
             xyxy = r.boxes.xyxy.cpu().numpy()

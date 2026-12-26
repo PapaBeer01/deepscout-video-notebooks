@@ -4,9 +4,19 @@ Open in Kaggle (needs a Kaggle account, phone-verified):
 
 - **1. Train the models (run once):** [Open in Kaggle](https://kaggle.com/kernels/welcome?src=https://github.com/PapaBeer01/deepscout-video-notebooks/blob/main/deepscout-train.ipynb)
 - **2. Analyse a match:** [Open in Kaggle](https://kaggle.com/kernels/welcome?src=https://github.com/PapaBeer01/deepscout-video-notebooks/blob/main/deepscout-analyse.ipynb)
+  - Fast version (branch `engine-fast`): [Open in Kaggle](https://kaggle.com/kernels/welcome?src=https://github.com/PapaBeer01/deepscout-video-notebooks/blob/engine-fast/deepscout-analyse.ipynb)
 
 Settings for both: Accelerator **GPU T4 x2**, **Internet on**.
 Training also needs a Kaggle secret named `ROBOFLOW_API_KEY` (Add-ons → Secrets). No keys or private links are stored in these notebooks.
+
+## Branch engine-fast: what's new
+
+Same results by another route, built on `engine-v2`. Open the analyse notebook from this branch. `FAST = False` in the settings brings the old way back. The run prints a TIME line at the end (also in `timing.json`).
+
+- **One reading of the video** (`dsv/fast.py`): several processes each take a stretch of the match and share out the graphics cards. The camera's movement and the white pitch lines are saved in that same reading, so stage 2 no longer reads the video again.
+- **Ball search**: the whole picture every 3rd time (`BALL_SCAN`), in between only 384 px windows around the balls seen lately. Under half the work. On three 40 s stretches the final ball path was within 15 px of the full search in 95.5%, 97.6% and 98.6% of frames; in the longest disagreements looked at, the new search was the one on the ball.
+- **Photos** only for the 300 people followed longest, read by several readers; clips and the check video are cut in parallel. The check video uses the graphics card's encoder when ffmpeg has it.
+- **Bugs fixed**: a wrong pitch fit (penalty box 5 m out) could be accepted and followed; frames the ball model skips on purpose counted as "ball not seen"; a stopped run went on with old data after a settings change; an ffmpeg failure while writing the check video went unnoticed; the xG step crashed when there were no pressures. `ultralytics` is pinned, because a newer version is due to drop an option the engine uses.
 
 ## Branch engine-v2: what's new
 

@@ -178,7 +178,7 @@ def run(res, log=print):
     pr = pd.DataFrame(pr, columns=["t", "team", "track", "on_track", "x", "y"])
     # successful pressure: the pressing team wins the ball within 5 s
     wins = e[e.type.isin(["interception", "tackle/duel won"])][["t", "team"]].values
-    pr["won_ball_5s"] = [bool(any((tm == wt) and (0 <= wt_t - t <= 5) for wt_t, wt in wins)) for t, tm in zip(pr.t, pr.team)]
+    pr["won_ball_5s"] = np.array([bool(any((tm == wt) and (0 <= wt_t - t <= 5) for wt_t, wt in wins)) for t, tm in zip(pr.t, pr.team)], dtype=bool)  # dtype: also when there is no pressure at all
     pr.to_csv(res / "pressures.csv", index=False)
 
     # ---- per-track stats ----

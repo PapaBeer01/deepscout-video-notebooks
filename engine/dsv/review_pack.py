@@ -89,7 +89,35 @@ def _clip(video, tr, sc, full, win, t, track, etype, path):
     return (round(t0 - t, 2), post) if subprocess.run(cmd).returncode == 0 else None
 
 
-def build(res, video, max_clips=150, max_missed=30, log=print, lineup=None, video_start=None):
+def _photos(video, want, folder):
+    """One reader's share of the photos. Returns [(chain, k, file name)]."""
+    cap, done = cv2.VideoCapture(str(video)), []
+    at, img = None, None
+    for f, c, k, x1, y1, x2, y2 in want:
+        if f != at:  # the same frame often holds several players: read it once
+            cap.set(cv2.CAP_PROP_POS_FRAMES, f)
+            ok, img = cap.read()
+            at = f if ok else None
+        if at is None:
+            continue
+        h, w = img.shape[:2]
+        bw, bh = x2 - x1, y2 - y1
+        a, b_ = int(max(0, y1 - 0.15 * bh)), int(min(h, y2 + 0.1 * bh))
+        l, r_ = int(max(0, x1 - 0.35 * bw)), int(min(w, x2 + 0.35 * bw))
+        im = img[a:b_, l:r_]
+        if im.size == 0:
+            continue
+        # bigger photos (240 px tall), Lanczos + light sharpening: tactical-camera players are only ~40-60 px tall
+        th = 240
+        im = cv2.resize(im, (max(1, int(th * im.shape[1] / max(1, im.shape[0]))), th), interpolation=cv2.INTER_LANCZOS4)
+        im = cv2.addWeighted(im, 1.5, cv2.GaussianBlur(im, (0, 0), 2.0), -0.5, 0)
+        name = f"c{c}_{k}.jpg"
+        cv2.imwrite(str(folder / name), im, [cv2.IMWRITE_JPEG_QUALITY, 92])
+        done.append((c, k, name))
+    return done
+
+
+def build(res, video, max_clips=150, max_missed=30, log=print, lineup=None, video_start=None, max_people=300, workers=4):
     res, video = Path(res), Path(video)
     out = res / "review_pack"
     (out / "crops").mkdir(parents=True, exist_ok=True)
@@ -140,26 +168,15 @@ def build(res, video, max_clips=150, max_missed=30, log=print, lineup=None, vide
                 break
         for k, r in enumerate(picks):
             want.append((int(r.frame), c, k, r.x1 * sc, r.y1 * sc, r.x2 * sc, r.y2 * sc))
-    want.sort()
+    # photos only for the people followed longest: the tagger shows 240 cards at a time, biggest first
+    top = set(sorted({v[1] for v in want}, key=lambda c: -sum(float(seen_s.get(t, 0)) for t in chains[c]))[:max_people])
+    want = sorted(v for v in want if v[1] in top)
+    from concurrent.futures import ThreadPoolExecutor
+    n = max(1, len(want) // max(1, workers) + 1)
     crops = {}
-    for f, c, k, x1, y1, x2, y2 in want:
-        cap.set(cv2.CAP_PROP_POS_FRAMES, f)
-        ok, img = cap.read()
-        if not ok:
-            continue
-        h, w = img.shape[:2]
-        bw, bh = x2 - x1, y2 - y1
-        a, b_ = int(max(0, y1 - 0.15 * bh)), int(min(h, y2 + 0.1 * bh))
-        l, r_ = int(max(0, x1 - 0.35 * bw)), int(min(w, x2 + 0.35 * bw))
-        im = img[a:b_, l:r_]
-        if im.size == 0:
-            continue
-        # bigger photos (240 px tall), Lanczos + light sharpening: tactical-camera players are only ~40-60 px tall
-        th = 240
-        im = cv2.resize(im, (max(1, int(th * im.shape[1] / max(1, im.shape[0]))), th), interpolation=cv2.INTER_LANCZOS4)
-        im = cv2.addWeighted(im, 1.5, cv2.GaussianBlur(im, (0, 0), 2.0), -0.5, 0)
-        name = f"c{c}_{k}.jpg"
-        cv2.imwrite(str(out / "crops" / name), im, [cv2.IMWRITE_JPEG_QUALITY, 92])
+    with ThreadPoolExecutor(max(1, workers)) as ex:
+        got = [r for part in ex.map(lambda w: _photos(video, w, out / "crops"), [want[i:i + n] for i in range(0, len(want), n)]) for r in part]
+    for c, k, name in sorted(got):
         crops.setdefault(c, []).append(name)
 
     # clips: goals and shots first, then key actions, then the least certain events
@@ -177,17 +194,21 @@ def build(res, video, max_clips=150, max_missed=30, log=print, lineup=None, vide
             pick = order[(order.p < 2) | (order.conf < 0.6)].head(max_clips)
         VH = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         cw, ch = (min(VW, 1280), min(VH, 720)) if VW >= 1600 else (VW, VH)  # 1080p: a 1280x720 window = 1.5x zoom
-        for r in pick.itertuples():
-            got = _clip(video, tr, sc, (VW, VH), (cw, ch), r.t, r.track, r.type, out / "clips" / f"e{r.eid}.mp4")
+        rows = list(pick.itertuples())
+        with ThreadPoolExecutor(max(1, workers)) as ex:
+            cut = list(ex.map(lambda r: _clip(video, tr, sc, (VW, VH), (cw, ch), r.t, r.track, r.type, out / "clips" / f"e{r.eid}.mp4"), rows))
+        for r, got in zip(rows, cut):
             if got:
                 clips[int(r.eid)], wins[int(r.eid)] = f"e{r.eid}.mp4", got
     # likely events the rules threw away: "did we miss a pass here?" Your answers teach the judge to add them
     missed = []
     if len(ev) and (res / "missed.csv").exists():
         ms = pd.read_csv(res / "missed.csv").head(max_missed)
-        for r in ms.itertuples():
+        rows = list(ms.itertuples())
+        with ThreadPoolExecutor(max(1, workers)) as ex:
+            cut = list(ex.map(lambda r: _clip(video, tr, sc, (VW, VH), (cw, ch), r.t, r.track, "pass", out / "clips" / f"m{r.cid}.mp4"), rows))
+        for r, got in zip(rows, cut):
             name = f"m{r.cid}.mp4"
-            got = _clip(video, tr, sc, (VW, VH), (cw, ch), r.t, r.track, "pass", out / "clips" / name)
             if got:
                 missed.append(dict(cid=int(r.cid), t=float(r.t), team=r.team, track=int(r.track), to_track=int(r.to_track), to_team=r.to_team,
                                    guess="pass", complete=bool(r.same), p=float(r.p_real), clip=name, clip_from=got[0], clip_to=got[1]))

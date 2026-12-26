@@ -40,8 +40,8 @@ def _samples(step=0.5):
 SAMPLES = _samples()
 
 
-def line_map(img, boxes=None):
-    """Distance (half-res px) from every pixel to the nearest white pitch marking, and the pitch region."""
+def white_map(img, boxes=None):
+    """The white pitch markings at half resolution (True = line)."""
     small = cv2.resize(img, None, fx=SCALE, fy=SCALE, interpolation=cv2.INTER_AREA)
     hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
     grass = cv2.inRange(hsv, (30, 40, 40), (90, 255, 255))
@@ -57,9 +57,16 @@ def line_map(img, boxes=None):
     n, lab, st, _ = cv2.connectedComponentsWithStats(white, 8)
     keep = np.zeros(n, bool)
     keep[1:] = np.maximum(st[1:, cv2.CC_STAT_WIDTH], st[1:, cv2.CC_STAT_HEIGHT]) >= 12
-    white = keep[lab].astype(np.uint8)
-    dist = cv2.distanceTransform((1 - white).astype(np.uint8) * 255, cv2.DIST_L2, 3)
-    return dist, white.astype(bool)
+    return keep[lab]
+
+
+def line_dist(white):
+    """Distance (half-res px) from every pixel to the nearest white pitch marking, and the markings."""
+    return cv2.distanceTransform((~white).astype(np.uint8) * 255, cv2.DIST_L2, 3), white
+
+
+def line_map(img, boxes=None):
+    return line_dist(white_map(img, boxes))
 
 
 def _project(Hinv, pts=SAMPLES):

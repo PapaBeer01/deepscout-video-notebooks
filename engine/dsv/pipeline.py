@@ -181,7 +181,7 @@ def pass2(S, out, cfg, log=print):
             teams[t] = "other"
     nstatic = ballmod.mark_static(S["ballframes"], window=int(1.5 * cfg.ball_fps))
     log(f"ball: {nstatic} candidates marked as fixed pitch marks")
-    path = ballmod.solve_path(S["ballframes"], cfg)
+    path = ballmod.count_skipped_as_seen(ballmod.solve_path(S["ballframes"], cfg), cfg.extra.get("ball_every", 1))
     seen = sum(1 for p in path if p and p[2] == "seen")
     filled = sum(1 for p in path if p and p[2] == "filled")
     log(f"teams: {sum(v == 'A' for v in teams.values())} A tracks, {sum(v == 'B' for v in teams.values())} B, "

@@ -68,8 +68,9 @@ def control(players, cell=1.0):
     if len(pa) < 3 or len(pb) < 3:
         return np.full(gx.shape, -1), None
     g = np.c_[gx.ravel(), gy.ravel()]
-    da = np.min(np.hypot(g[:, None, 0] - pa[None, :, 0], g[:, None, 1] - pa[None, :, 1]), axis=1)
-    db = np.min(np.hypot(g[:, None, 0] - pb[None, :, 0], g[:, None, 1] - pb[None, :, 1]), axis=1)
+    near = lambda p: (((g[:, None, 0].astype(np.float32) - p[None, :, 0].astype(np.float32)) ** 2
+                       + (g[:, None, 1].astype(np.float32) - p[None, :, 1].astype(np.float32)) ** 2).min(axis=1))
+    da, db = near(pa), near(pb)
     own = (db < da).astype(int).reshape(gx.shape)
     return own, float((own == 0).mean())
 
