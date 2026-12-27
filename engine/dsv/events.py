@@ -230,7 +230,7 @@ def detect(res, log=print, mode="touch"):
         tl = pd.read_csv(res / "tracklets.csv")  # stopped is the same player, not a pass
         life = {int(r.track_id): (r.first_s, r.last_s) for r in tl.itertuples()}
     if touch:
-        sp = _touches.spells(ps, pd.read_csv(res / "positions.csv", usecols=["frame", "track_id", "team", "x_m", "y_m"]))
+        sp = _touches.spells(ps, pd.read_csv(res / "positions.csv", usecols=["frame", "track_id", "team", "x_m", "y_m"]), seen)
     else:
         sp = _spells(ps, hs)
         sp["w"] = 2
@@ -241,7 +241,7 @@ def detect(res, log=print, mode="touch"):
     # the goal is known (a quick restart can come 40 s after the goal, so a fixed 55 s used to hide the shot)
     gt = sorted(goals.video_s.tolist()) if len(goals) and "video_s" in goals else []
     dead = [(max([g + 3 for g in gt if r - 150 < g < r], default=r - 40), r) for r in restarts]
-    sp = sp[[not any(a <= t0 <= b for a, b in dead) for t0 in sp.t0]].reset_index(drop=True)
+    sp = sp[np.array([not any(a <= t0 <= b for a, b in dead) for t0 in sp.t0], bool)].reset_index(drop=True)
     t, bx, by = ps.time_s.values, ps.ball_x_m.values, ps.ball_y_m.values
     ev = []
     cands = []
@@ -429,6 +429,10 @@ def detect(res, log=print, mode="touch"):
     e.to_csv(res / "events.csv", index=False)
 
     # per-track counts (the tagging tool joins tracks into players)
+    if not e.track.notna().any():  # nothing happened (a stoppage, a very short clip): an empty table, not a crash
+        pd.DataFrame(columns=["track_id", "team"]).to_csv(res / "player_events.csv", index=False)
+        log("events: none found")
+        return e
     g = e.groupby("track")
     pe = pd.DataFrame(dict(
         team=g.team.first(),

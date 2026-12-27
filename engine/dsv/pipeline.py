@@ -179,6 +179,8 @@ def pass2(S, out, cfg, log=print):
     for t, r in role.items():
         if r == "referee":  # the model says referee: never count him for a team
             teams[t] = "other"
+    nshirt = ballmod.mark_shirts(S["ballframes"], S["rows"])
+    log(f"ball: {nshirt} candidates were on a player's chest or back (shirt numbers), trusted less")
     nstatic = ballmod.mark_static(S["ballframes"], window=int(1.5 * cfg.ball_fps))
     log(f"ball: {nstatic} candidates marked as fixed pitch marks")
     path = ballmod.count_skipped_as_seen(ballmod.solve_path(S["ballframes"], cfg), cfg.extra.get("ball_every", 1))

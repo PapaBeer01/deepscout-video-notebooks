@@ -71,12 +71,27 @@ def ball_on_pitch(S, Hs, path, cfg, log=print, edge=1.5):
     more than `edge` m outside the pitch and find the best path again. Frames with no mapping keep all candidates."""
     from . import ball as ballmod
     fr, gone, n = [], 0, 0
+    # a ball that lies still just over a line, for seconds, is a spare one (a throw-in or corner is taken from the line)
+    far, spare = [], set()
+    for bf in S["ballframes"]:
+        h = Hs.get(bf["f"])
+        if h is not None and bf["cands"]:
+            for q, (x, y) in enumerate(pitch.to_pitch(h[0], [q[:2] for q in bf["cands"]])):
+                if -edge < x < L + edge and -edge < y < W + edge and (x < -0.4 or x > L + 0.4 or y < -0.4 or y > W + 0.4):
+                    far.append((bf["f"], q, x / 0.8, y / 0.8, bf["t"] / 5.0))
+    if far:
+        from scipy.spatial import cKDTree
+        a = np.array([v[2:] for v in far])
+        for v, near in zip(far, cKDTree(a).query_ball_point(a, 1.0)):
+            if len({far[i][0] for i in near}) >= 25:
+                spare.add(v[:2])
     for bf in S["ballframes"]:
         h = Hs.get(bf["f"])
         c = bf["cands"]
         if h is not None and c:
             xy = pitch.to_pitch(h[0], [q[:2] for q in c])
             ok = (xy[:, 0] > -edge) & (xy[:, 0] < L + edge) & (xy[:, 1] > -edge) & (xy[:, 1] < W + edge)
+            ok &= np.array([(bf["f"], q) not in spare for q in range(len(c))])
             n += len(c)
             gone += int((~ok).sum())
             c = [q for q, k in zip(c, ok) if k]
@@ -87,6 +102,64 @@ def ball_on_pitch(S, Hs, path, cfg, log=print, edge=1.5):
     moved = sum(1 for p, q in zip(path, new) if p and (not q or np.hypot(p[0] - q[0], p[1] - q[1]) > 20))
     log(f"ball: {gone} of {n} candidates were outside the pitch (spare balls, staff); the ball's path changed in {moved} of {len(path)} frames")
     return new
+
+
+TOP_SPEED = 45.0   # m/s: no ball moves faster over the pitch (hardest shots are about 40)
+EASY_SPEED = 20.0  # m/s: a pass moves slower than this; every metre a jump covers beyond it ...
+JUMP_COST = 0.6    # ... costs this many sightings, so a short trip to a shirt number and back is not worth keeping
+
+
+def one_ball(ballm, times, log=print, back_s=3.0, fill=6):
+    """There is one ball, and it cannot be in two far-apart places a moment later. Stage 1 looks for it in the picture,
+    where it may let go of the ball and pick up a line crossing or a shirt number for a second; every trip there and
+    back became two passes. Here, in metres: keep the longest run of sightings one real ball could have travelled and
+    forget the rest. Holes of up to `fill` ball frames are bridged. Returns the cleaned {frame: (x, y, kind)}."""
+    fr = np.array(sorted(ballm))
+    seen = np.array([f for f in fr if ballm[f][2] == "seen"])
+    n = len(seen)
+    if n < 3:
+        return ballm
+    T, X = np.array([times[f] for f in seen]), np.array([ballm[f][:2] for f in seen], float)
+    best, back = np.ones(n), np.full(n, -1)
+    lo, old, old_i = 0, 0.0, -1       # old: the best run that ended more than back_s ago (the whole pitch is in reach by now)
+    for j in range(1, n):
+        while T[j] - T[lo] > back_s:
+            if best[lo] > old:
+                old, old_i = best[lo], lo
+            lo += 1
+        w, k = old, old_i
+        if lo < j:
+            d = np.hypot(X[lo:j, 0] - X[j, 0], X[lo:j, 1] - X[j, 1])
+            dt = T[j] - T[lo:j]
+            ok = np.where(d <= TOP_SPEED * dt + 3.0,  # 3 m: mapping error, a ball in the air
+                          best[lo:j] - JUMP_COST * np.maximum(0.0, d - EASY_SPEED * dt - 0.5), -1.0)
+            i = len(ok) - 1 - int(np.argmax(ok[::-1]))
+            if ok[i] >= w and ok[i] > 0:
+                w, k = ok[i], lo + i
+        best[j], back[j] = 1 + w, k
+    j, keep = int(np.argmax(best)), []
+    while j >= 0:
+        keep.append(j)
+        j = back[j]
+    keep = keep[::-1]
+    if len(keep) == n:
+        return ballm
+    out = {}
+    pos = np.searchsorted(fr, seen)   # where each sighting stands among the ball frames
+    for q, i in enumerate(keep):
+        out[int(seen[i])] = ballm[seen[i]]
+        if q + 1 == len(keep):
+            break
+        k = keep[q + 1]
+        if k == i + 1:                # nothing taken out here: the bridge stage 1 made stays
+            for f in fr[pos[i] + 1:pos[k]]:
+                out[int(f)] = ballm[f]
+        elif pos[k] - pos[i] <= fill:
+            for f in fr[pos[i] + 1:pos[k]]:
+                a = (times[f] - T[i]) / (T[k] - T[i])
+                out[int(f)] = (X[i, 0] + a * (X[k, 0] - X[i, 0]), X[i, 1] + a * (X[k, 1] - X[i, 1]), "filled")
+    log(f"ball: {n - len(keep)} of {n} sightings were somewhere the ball could not have got to, dropped")
+    return out
 
 
 def run(video, S, teams, colours, path, out, cfg, log=print):
@@ -277,6 +350,14 @@ def run(video, S, teams, colours, path, out, cfg, log=print):
         h = Hs.get(bf["f"])
         if b and h is not None:
             ballm[bf["f"]] = tuple(pitch.to_pitch(h[0], [b[:2]])[0]) + (b[2],)
+    clean = one_ball(ballm, {bf["f"]: bf["t"] for bf in S["ballframes"]}, log)
+    for i, bf in enumerate(S["ballframes"]):  # the picture path must tell the same story (ball.csv, clips, check video)
+        f = bf["f"]
+        if f in ballm and f not in clean:
+            path[i] = None
+        elif f in clean and clean[f] is not ballm.get(f):
+            path[i] = tuple(pitch.to_image(Hs[f][0], [clean[f][:2]])[0]) + ("filled",)
+    ballm = clean
 
     # ---- possession ----
     poss = []

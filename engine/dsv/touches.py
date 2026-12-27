@@ -16,6 +16,8 @@ HOLD_V = 7.0    # m/s: ... and slower than this = at his feet
 HOLD_N = 3      # frames in a row
 WIN = 2         # frames each side for the velocity before / after
 JOIN_S = 4.0    # s: two touches by the same player this close in time are one spell
+SEEN_N, SEEN = 4, 0.5  # a touch counts only if the ball was really seen in this share of the frames within SEEN_N of it: a
+                # straight guess across empty grass bends wherever it starts and ends, and looked like touches
 GLANCE_S = 1.2  # s: an opponent's single contact inside a move that carries on this fast is ignored
 
 
@@ -58,7 +60,7 @@ def kinks(t, x, y, win=WIN):
     return np.nan_to_num(np.hypot(*(va - vb).T)), vb, va
 
 
-def spells(ps, pos):
+def spells(ps, pos, seen=None):
     """Spells like events._spells (track, team, t0, t1, i0, i1, x0, y0, x1, y1) plus w = strength of the contact:
     1 = a single change of the ball's path, 2+ = the ball was at his feet or he touched it more than once."""
     t, x, y = ps.time_s.values, ps.ball_x_m.values, ps.ball_y_m.values
@@ -78,6 +80,9 @@ def spells(ps, pos):
         run = run + 1 if slow[i] and i and near[i] == near[i - 1] else int(slow[i])
         if run >= HOLD_N:
             hits.append((i, near[i], 2))
+    if seen is not None:
+        share = pd.Series(np.asarray(seen, float)).rolling(2 * SEEN_N + 1, center=True, min_periods=1).mean().values
+        hits = [h for h in hits if share[h[0]] >= SEEN]
     hits.sort()
     S = []
     for i, p, w in hits:

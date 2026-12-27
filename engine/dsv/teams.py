@@ -14,6 +14,26 @@ def pitch_ref(frame, cfg):
     return np.median(g, axis=0) if len(g) > 50 else None
 
 
+def _grass_beside(frame, box, cfg):
+    """The grass right beside the player: one HSV colour from the strip on his left, one from his right. A pitch is mown
+    in light and dark stripes; next to the frame's average green, the other stripe used to pass for shirt, and a white
+    shirt mixed with dark grass came out as a dark grey-green one."""
+    x1, y1, x2, y2 = box
+    h, w = frame.shape[:2]
+    m = max(5, int(round(0.6 * (x2 - x1))))
+    ya, yb = max(0, y1), min(h, y2)
+    out = []
+    for xa, xb in ((x1 - 1 - m, x1 - 1), (x2 + 1, x2 + 1 + m)):
+        s = frame[ya:yb, max(0, xa):max(0, min(w, xb))]
+        if s.shape[0] < 4 or s.shape[1] < 3:
+            continue
+        q = cv2.cvtColor(s, cv2.COLOR_BGR2HSV).reshape(-1, 3)
+        g = q[(q[:, 0] >= cfg.grass_h[0]) & (q[:, 0] <= cfg.grass_h[1]) & (q[:, 1] >= cfg.grass_s_min) & (q[:, 2] >= cfg.grass_v_min)]
+        if len(g) >= 0.4 * len(q):  # mostly grass, not another player or a board
+            out.append(np.median(g, axis=0))
+    return out
+
+
 def shirt_feature(frame, box, cfg, ref=None):
     """Median Lab colour of the shirt area with grass pixels removed. None if too little is visible.
     Only pixels close to THIS pitch's green (ref, from pitch_ref) count as grass, so a green kit
@@ -22,6 +42,8 @@ def shirt_feature(frame, box, cfg, ref=None):
     bw, bh = x2 - x1, y2 - y1
     if bw < 4 or bh < 10:
         return None
+    if y2 >= frame.shape[0] - 3 and bh < 1.6 * bw:
+        return None  # cut off by the bottom of the picture: only a head is in shot, not a shirt
     crop = frame[max(0, y1 + int(0.15 * bh)):max(0, y1 + int(0.5 * bh)), max(0, x1 + int(0.2 * bw)):max(0, x2 - int(0.2 * bw))]
     if crop.size == 0:
         return None
@@ -30,6 +52,9 @@ def shirt_feature(frame, box, cfg, ref=None):
         h = hsv.astype(np.int16)
         near = ((np.abs(h[..., 0] - ref[0]) <= 7) & (np.abs(h[..., 1] - ref[1]) <= 50) &
                 (np.abs(h[..., 2] - ref[2]) <= 45))
+        for r in _grass_beside(frame, (x1, y1, x2, y2), cfg):  # never greyer than the grass, or it eats a grey shirt
+            near |= ((np.abs(h[..., 0] - r[0]) <= 5) & (np.abs(h[..., 1] - r[1]) <= 60) & (np.abs(h[..., 2] - r[2]) <= 30) &
+                     (h[..., 1] >= 0.72 * ref[1]))
         keep = ~near
     else:
         lo = np.array([cfg.grass_h[0], cfg.grass_s_min, cfg.grass_v_min], np.uint8)

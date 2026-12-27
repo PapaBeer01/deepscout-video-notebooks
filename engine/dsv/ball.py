@@ -169,6 +169,37 @@ def count_skipped_as_seen(path, every):
     return path
 
 
+def mark_shirts(frames, rows, weight=0.4):
+    """Down-weight candidates on a player's upper body. A white number on a dark shirt looks like a ball to the model
+    (and a white shirt has no such thing, so only one team seemed to have the ball). A ball on the grass can be in front
+    of a player's legs but never of his chest: anyone that near the ball in the picture stands behind it, higher up."""
+    F = np.array([bf["f"] for bf in frames])
+    todo = {}
+    for r in rows:
+        todo.setdefault(r[3], []).append((r[0], *r[4:8]))
+    on = [[] for _ in frames]
+    for p in todo.values():
+        p = np.array(sorted(p), float)
+        i0, i1 = np.searchsorted(F, p[0, 0]), np.searchsorted(F, p[-1, 0], side="right")
+        if i1 <= i0:
+            continue
+        B = np.stack([np.interp(F[i0:i1], p[:, 0], p[:, c]) for c in (1, 2, 3, 4)], 1)
+        for i, b in zip(range(i0, i1), B):
+            on[i].append(b)
+    marked = 0
+    for bf, b in zip(frames, on):
+        if not b or not bf["cands"]:
+            continue
+        b, c = np.array(b), np.array([q[:2] for q in bf["cands"]], float)
+        h = b[:, 3] - b[:, 1]
+        hit = ((c[:, None, 0] >= b[None, :, 0]) & (c[:, None, 0] <= b[None, :, 2]) &
+               (c[:, None, 1] >= b[None, :, 1] + 0.08 * h) & (c[:, None, 1] <= b[None, :, 1] + 0.6 * h)).any(1)
+        if hit.any():
+            bf["cands"] = [(q[0], q[1], q[2] * weight, q[3]) if k else q for q, k in zip(bf["cands"], hit)]
+            marked += int(hit.sum())
+    return marked
+
+
 def mark_static(frames, window=20, share=0.7):
     """Down-weight candidates that stay at the same spot on the pitch (after removing camera motion).
 
