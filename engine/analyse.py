@@ -118,6 +118,9 @@ def main():
         hl = health.Health(out)  # every step is written down in status.json: a failure is shown, never hidden
         hl.step("Distance and speed", lambda: physical.run(out))
         hl.step("Tracking checks", hl.tracking)
+        if a.mode == "tactical" and not a.pitch_track:  # it maps every frame and says so, but to the wrong place
+            hl.check("Pitch points", "none", False, False, "the pitch was mapped by the pitch model alone, which is wrong on tactical cameras",
+                     "run again with MATCH or PITCH_SEEDS set: positions, distances and events can't be used")
         if (S["range"][1] - S["range"][0]) / S["fps"] > 30 * 60:  # full matches: halves, tilt, report
             hl.step("Halves, goals, report", lambda: stage3.run(out))
         if (S["range"][1] - S["range"][0]) / S["fps"] > 30 * 60 or (out / "halves.json").exists():

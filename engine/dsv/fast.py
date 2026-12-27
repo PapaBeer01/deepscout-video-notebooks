@@ -214,7 +214,7 @@ def _chunk(k, video, out, cfg, a, b, f1, fps, bstep, dstep, opt, q):
         lead = a - bstep if k > 0 else a  # one analysed frame early: camera only
         cap.set(cv2.CAP_PROP_POS_FRAMES, lead)
         S = dict(rows=[], feats=defaultdict(list), ballframes=[], meta=[], seg=0, roles={}, camlog=[], acc=np.eye(3),
-                 featn={}, featf={}, camH={}, white={}, extras=[], prev_hist=None, last_boxes=np.zeros((0, 4)), wide_prev=k > 0)
+                 featn={}, featf={}, camH={}, white={}, extras=[], model_s=[0.0, 0.0], prev_hist=None, last_boxes=np.zeros((0, 4)), wide_prev=k > 0)
         cam, trk, nextid = Camera(), None, 1
         n_an, said, t0 = 0, 0, time.time()
         fi = lead
@@ -241,7 +241,9 @@ def _chunk(k, video, out, cfg, a, b, f1, fps, bstep, dstep, opt, q):
             wide = field.field_frac >= cfg.min_field_frac if cfg.mode == "broadcast" else True
             pb = pc = yb = yc = None
             if wide and is_det:
+                w0 = time.time()
                 pb, pc, yb, yc = det(frame)
+                S["model_s"][0] += time.time() - w0
                 _keep_extras(S, det, frame, fi, t, Path(out))
                 keep = []
                 for i, bx in enumerate(pb):
@@ -297,7 +299,9 @@ def _chunk(k, video, out, cfg, a, b, f1, fps, bstep, dstep, opt, q):
                 if bf:
                     bf.move(M)
                     if bf.due():
+                        w0 = time.time()
                         mb, mc = bf(frame, field)
+                        S["model_s"][1] += time.time() - w0
                 cands = blobs(frame, field, cfg, lb)
                 for bs, cs, lo, hi, mg in ((yb, yc, 0.55, 0.45, 8), (mb, mc, 0.85, 0.5, 12)):
                     for bx, c in zip(bs if bs is not None else [], cs if cs is not None else []):
@@ -430,6 +434,9 @@ def pass1(video, out, cfg, start=0.0, end=None, workers=None, ball_model=None, t
     for k in range(W):
         (out / f"part_{k}.pkl").unlink()
     sg.unlink()
+    tot = sum(p["seconds"] for p in parts)
+    log(f"  where the time went: player model {100 * sum(p['model_s'][0] for p in parts) / tot:.0f}%, ball model "
+        f"{100 * sum(p['model_s'][1] for p in parts) / tot:.0f}%, everything else {100 - 100 * sum(sum(p['model_s']) for p in parts) / tot:.0f}%")
     c, tl = S["tiles"]
     log(f"stage 1 done in {time.time() - t0:.0f}s" + (f"; the ball model did the work of {tl / max(1, c):.1f} tiles a time" if c else ""))
     return S
