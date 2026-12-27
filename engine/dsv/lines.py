@@ -24,6 +24,7 @@ def _arcs():
 TEMPLATE_LINES = LINES + _arcs()
 
 SCALE = 0.5   # work at half resolution
+PALE = 0.85   # share of the grass's own colour strength below which a bright thin thing counts as white
 CLIP = 8.0    # px (at half res): residual cap, so a missing or hidden line costs a fixed amount
 
 
@@ -38,6 +39,7 @@ def _samples(step=0.5):
 
 
 SAMPLES = _samples()
+FIT_SAMPLES = SAMPLES[::2]  # one point a metre is plenty for the optimiser; the score still uses them all
 
 
 def white_map(img, boxes=None):
@@ -49,7 +51,11 @@ def white_map(img, boxes=None):
     gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
     top = cv2.morphologyEx(gray, cv2.MORPH_TOPHAT, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11)))
     inner = cv2.erode(region, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))  # keeps board adverts out
-    white = ((top > 22) & (hsv[..., 1] < 80) & (inner > 0)).astype(np.uint8)
+    # a thin line far away mixes with the grass next to it and is pale green, not white: on a strongly coloured pitch
+    # (Tottenham, late sun) it is told apart by being much paler than THIS pitch's own green
+    g = hsv[..., 1][grass > 0]
+    pale = max(80.0, PALE * float(np.median(g[::7]))) if len(g) > 500 else 80.0
+    white = ((top > 22) & (hsv[..., 1] < pale) & (inner > 0)).astype(np.uint8)
     if boxes is not None:  # people are white-ish too (France!): blank them out
         for x1, y1, x2, y2 in np.asarray(boxes, float).reshape(-1, 4) * SCALE:
             white[max(0, int(y1) - 2):int(y2) + 3, max(0, int(x1) - 2):int(x2) + 3] = 0
@@ -87,7 +93,7 @@ def _residuals(Hinv, dist, region):
 
 def _residuals_full(Hinv, dist, region, hidden=CLIP * 0.6):
     """One residual per template sample, in a fixed order (needed by the optimiser)."""
-    p = _project(Hinv)
+    p = _project(Hinv, FIT_SAMPLES)
     h, w = dist.shape
     out = np.full(len(p), hidden, np.float64)
     ok = (p[:, 0] >= 0) & (p[:, 0] < w - 1) & (p[:, 1] >= 0) & (p[:, 1] < h - 1)
@@ -129,6 +135,43 @@ def score(H, dist, white):
     return float(d.mean()), float((d < 2).mean()), n, pr, npx
 
 
+def line_inside(H, white, lo=64.0, hi=67.2):
+    """A real line running just inside the near touchline: (metres of it, where across the pitch). There is no such line
+    on a pitch, so the "touchline" of this fit is something else: the edge of the coaches' technical area, 1-3 m out."""
+    y, x = np.nonzero(white)
+    if not len(x):
+        return 0, 0.0
+    p = cv2.perspectiveTransform(np.c_[x, y].astype(np.float64)[None] / SCALE, H)[0]
+    p = p[(p[:, 0] > 1) & (p[:, 0] < L - 1) & (p[:, 1] > lo - 0.4) & (p[:, 1] < hi + 0.4)]
+    best = (0, 0.0)
+    for c in np.arange(lo, hi, 0.2):
+        n = len(np.unique(np.floor(p[np.abs(p[:, 1] - c) < 0.35][:, 0])))
+        if n > best[0]:
+            best = (n, float(c))
+    return best
+
+
+INSIDE_M = 12  # metres of line inside the touchline that make a fit impossible (right fits: 0-9, wrong ones: 20+)
+
+
+def right_touchline(R, dist, white):
+    """Checks a result of refine(): as it is, or put right, or None."""
+    n, c = line_inside(R[0], white)
+    if n < INSIDE_M:
+        return R
+    Q = refine(np.diag([1.0, W / c, 1.0]) @ R[0], dist, white, iters=3)
+    return Q if good(Q[1:]) and line_inside(Q[0], white)[0] < INSIDE_M else None
+
+
+def quick(H, dist):
+    """Only the mean distance of score(): enough to pick which of many earlier views comes closest."""
+    try:
+        d, n = _residuals(np.linalg.inv(H), dist, None)
+    except (np.linalg.LinAlgError, cv2.error):
+        return CLIP
+    return float(d.mean()) if n >= 120 else CLIP
+
+
 def refine(H, dist, region, iters=2):
     """Nudge H so the template lines sit on the white lines. Returns (H, mean_px, share_close, n)."""
     from scipy.optimize import least_squares
@@ -149,7 +192,8 @@ def refine(H, dist, region, iters=2):
                 J[:, k] = (fun(q + e) - fun(q - e)) / (2 * step)
             return J
         try:
-            r = least_squares(fun, np.zeros(8), jac=jac, loss="soft_l1", f_scale=2.0, max_nfev=40)
+            r = least_squares(fun, np.zeros(8), jac=jac, loss="soft_l1", f_scale=2.0, max_nfev=40,
+                              ftol=1e-4, xtol=1e-4, gtol=1e-4)  # a few centimetres on the pitch: far below the line width
         except Exception:
             break
         q = r.x
@@ -171,4 +215,7 @@ def good(sc, min_n=120):
     mean, close, n, prec, npx = sc[:5]
     if n < min_n:
         return False
-    return (mean <= 1.5 and close >= 0.6) or (mean <= 3.5 and close >= 0.5 and prec >= 0.35)
+    # third way: most of a long stretch of template sits on lines, whatever else is white (adverts painted beside the
+    # pitch are not on the template). The known look-alikes score 2.5 px and 0.67 at best, so they stay out
+    return (mean <= 1.5 and close >= 0.6) or (mean <= 3.5 and close >= 0.5 and prec >= 0.35) or \
+        (mean <= 2.3 and close >= 0.72 and n >= 300)

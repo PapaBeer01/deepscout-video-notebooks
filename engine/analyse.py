@@ -73,6 +73,11 @@ def main():
     if a.fresh and out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True, exist_ok=True)
+    from dsv import prepare
+    import time as _time
+    _t = _time.time()
+    video = prepare.ready(video)
+    prep_s = round(_time.time() - _t, 1)
     print(f"{video.name}: mode={cfg.mode} det_fps={cfg.det_fps} ball_fps={cfg.ball_fps} imgsz={cfg.imgsz} tiles={cfg.tiles}")
     if a.ball_model and not a.fast:
         from dsv import ball_model
@@ -82,7 +87,7 @@ def main():
     import os
     import time
     workers = a.workers or min(6, max(1, os.cpu_count() or 1))
-    clock, t0 = [], time.time()
+    clock, t0 = ([("Convert the video", prep_s)] if prep_s > 5 else []), time.time()
 
     def lap(name):  # how long each part took: printed at the end and kept in timing.json
         nonlocal t0

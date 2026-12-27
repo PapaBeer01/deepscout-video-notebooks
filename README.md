@@ -16,6 +16,9 @@ Same results by another route, built on `engine-v2`. Open the analyse notebook f
 - **One reading of the video** (`dsv/fast.py`): several processes each take a stretch of the match and share out the graphics cards. The camera's movement and the white pitch lines are saved in that same reading, so stage 2 no longer reads the video again.
 - **Ball search**: the whole picture every 3rd time (`BALL_SCAN`), in between only 384 px windows around the balls seen lately. Under half the work. On three 40 s stretches the final ball path was within 15 px of the full search in 95.5%, 97.6% and 98.6% of frames; in the longest disagreements looked at, the new search was the one on the ball.
 - **Photos** only for the 300 people followed longest, read by several readers; clips and the check video are cut in parallel. The check video uses the graphics card's encoder when ffmpeg has it.
+- **Any video format**: AV1, HEVC or 720p files are turned into a 1080p H.264 copy first (`dsv/prepare.py`), about 5 GB for a match.
+- **Pitch lines on strongly coloured grass** (Tottenham v Everton): pale green lines now count, painted adverts no longer spoil a good fit, and the edge of the technical area is no longer taken for the touchline. 91% of that match is mapped.
+- **Kits**: a small group of staff or officials can no longer be picked as a team.
 - **Bugs fixed**: a wrong pitch fit (penalty box 5 m out) could be accepted and followed; frames the ball model skips on purpose counted as "ball not seen"; a stopped run went on with old data after a settings change; an ffmpeg failure while writing the check video went unnoticed; the xG step crashed when there were no pressures. `ultralytics` is pinned, because a newer version is due to drop an option the engine uses.
 
 ## Branch engine-v2: what's new

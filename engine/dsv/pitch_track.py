@@ -77,8 +77,9 @@ class _Bank:
     def candidates(self, dist, region, k=3):
         if not self.items:
             return []
-        sc = [(lines.score(H, dist, region)[0], i) for i, H in enumerate(self.items)]
-        sc.sort()
+        # quick look first (distance only, a spread of at most 60 views), then the best few in full
+        pick = range(len(self.items)) if len(self.items) <= 60 else sorted(set(np.linspace(0, len(self.items) - 1, 60).astype(int)))
+        sc = sorted((lines.quick(self.items[i], dist), i) for i in pick)
         return [self.items[i] for _, i in sc[:k]]
 
 
@@ -92,10 +93,11 @@ def _snap(cands, dist, region):
         except (cv2.error, np.linalg.LinAlgError, ValueError):  # a degenerate view: just skip it
             continue
         if lines.good(R[1:]) and (best is None or R[1] < best[1]):
-            best = R
+            best = lines.right_touchline(R, dist, region) or best
     return best
 
 
+RETRY = 6    # a doubtful view is compared with the earlier ones when it is found, then at every 6th check: a wrong one starts there
 SURE = 1.5  # half-res px: a fit this close is right; between this and lines.good()'s limit it can be a look-alike
 
 
@@ -116,7 +118,7 @@ def _pass(video, frames, segs, camH, seeds, boxes_at, check, bank, stop_at=None,
     want = set(check) | set(seeds)
     cap = cv2.VideoCapture(str(video))
     cap.set(cv2.CAP_PROP_POS_FRAMES, frames[0])
-    fi, H, fails, prev_seg, k = frames[0], None, 0, None, 0
+    fi, H, fails, prev_seg, run = frames[0], None, 0, None, 0
     fset = set(frames)
     last = stop_at if stop_at is not None else frames[-1]
     n_done = 0
@@ -136,8 +138,9 @@ def _pass(video, frames, segs, camH, seeds, boxes_at, check, bank, stop_at=None,
             dist, region = lines.line_map(img, boxes_at(fi) if boxes_at else None)
             cands = [seeds.get(fi), H] if H is not None else [seeds.get(fi)] + bank.candidates(dist, region)
             best = _snap(cands, dist, region)
-            if best is not None or fails >= 1:  # doubtful, or drifting: also try earlier good views
-                best = _better(best, bank.candidates(dist, region) if best is None or best[1] > SURE else [], dist, region)
+            if (best is not None and best[1] > SURE and run % RETRY == 0) or (best is None and fails >= 1):
+                best = _better(best, bank.candidates(dist, region), dist, region)  # doubtful, or drifting: try earlier good views
+            run = run + 1 if best is not None else 0
             if best is not None:
                 H, fails = best[0], 0
                 anchors[fi] = (H, best[1])
@@ -156,7 +159,7 @@ def _pass(video, frames, segs, camH, seeds, boxes_at, check, bank, stop_at=None,
 
 def _pass_saved(frames, segs, camH, seeds, check, bank, stop_at, white, log):
     """_pass without the video: the white lines were saved in stage 1."""
-    anchors, H, fails, prev_seg = {}, None, 0, None
+    anchors, H, fails, prev_seg, run = {}, None, 0, None, 0
     want = set(check) | set(seeds)
     for f in frames:
         if stop_at is not None and f > stop_at:
@@ -172,8 +175,9 @@ def _pass_saved(frames, segs, camH, seeds, check, bank, stop_at, white, log):
         dist, region = lines.line_dist(cv2.imdecode(white[f], cv2.IMREAD_GRAYSCALE) > 0)
         cands = [seeds.get(f), H] if H is not None else [seeds.get(f)] + bank.candidates(dist, region)
         best = _snap(cands, dist, region)
-        if best is not None or fails >= 1:
-            best = _better(best, bank.candidates(dist, region) if best is None or best[1] > SURE else [], dist, region)
+        if (best is not None and best[1] > SURE and run % RETRY == 0) or (best is None and fails >= 1):
+            best = _better(best, bank.candidates(dist, region), dist, region)
+        run = run + 1 if best is not None else 0
         if best is not None:
             H, fails = best[0], 0
             anchors[f] = (H, best[1])

@@ -72,7 +72,10 @@ def assign_teams(track_feats, track_len, kits=None):
         # Brightness counts half: sun and shade change it far more than the kit's own hue
         w3 = np.array([0.5, 1, 1])
         D = np.array([[np.linalg.norm((c - q) * w3) for c in km.cluster_centers_] for q in kit_lab(kits)])
-        a, b = min(((i, j) for i in range(k) for j in range(k) if i != j), key=lambda ij: D[0, ij[0]] + D[1, ij[1]])
+        # a team is on the pitch in numbers: a handful of staff in black must not become the team in dark shirts
+        big = [i for i in range(k) if mass[i] >= 0.12 * mass.sum()]
+        big = big if len(big) >= 2 else list(range(k))
+        a, b = min(((i, j) for i in big for j in big if i != j), key=lambda ij: D[0, ij[0]] + D[1, ij[1]])
     ca, cb = km.cluster_centers_[a], km.cluster_centers_[b]
     gap = np.linalg.norm(ca - cb)
     out = {}
